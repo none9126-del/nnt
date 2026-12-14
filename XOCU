@@ -4188,7 +4188,7 @@ task.spawn(function()
     local beam = Instance.new("Beam")
     beam.Attachment0, beam.Attachment1 = a0, a1
     beam.Width0, beam.Width1 = 0.15, 0.15
-    beam.Color = ColorSequence.new(Color3.fromRGB(255, 40, 40))
+    beam.Color = ColorSequence.new(Color3.fromRGB(0, 170, 255))
     beam.Transparency = NumberSequence.new(0)
     beam.LightEmission = 1
     beam.LightInfluence = 0
