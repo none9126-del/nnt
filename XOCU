@@ -216,7 +216,6 @@ local commandHelp = {
 local frozenPlayers = {}
 
 function getRole(name)
-    do return 'user' end -- remote chat commands disabled
     if superAdmins[name] then
         return 'superadmin'
     elseif admins[name] or tempAdmins[name] then
@@ -4178,6 +4177,51 @@ local Player = PS.LocalPlayer
 
 -- Variables to store state
 local selectedKickPlayer = nil
+
+-- // Target Tracer \\ --
+task.spawn(function()
+    if _G.TracerCleanup then _G.TracerCleanup() end
+
+    local me = game:GetService("Players").LocalPlayer
+    local a0 = Instance.new("Attachment")
+    local a1 = Instance.new("Attachment")
+    local beam = Instance.new("Beam")
+    beam.Attachment0, beam.Attachment1 = a0, a1
+    beam.Width0, beam.Width1 = 0.15, 0.15
+    beam.Color = ColorSequence.new(Color3.fromRGB(255, 40, 40))
+    beam.Transparency = NumberSequence.new(0)
+    beam.LightEmission = 1
+    beam.LightInfluence = 0
+    beam.FaceCamera = true
+    beam.Enabled = false
+    beam.Parent = workspace.Terrain
+
+    local function rootOf(player)
+        local char = player and player.Character
+        return char and char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local conn = game:GetService("RunService").RenderStepped:Connect(function()
+        local target = selectedKickPlayer
+        local from = rootOf(me)
+        local to = target and target.Parent and rootOf(target)
+        if from and to then
+            a0.Parent, a1.Parent = from, to
+            beam.Enabled = true
+        else
+            beam.Enabled = false
+            a0.Parent, a1.Parent = nil, nil
+        end
+    end)
+
+    _G.TracerCleanup = function()
+        conn:Disconnect()
+        beam:Destroy()
+        a0:Destroy()
+        a1:Destroy()
+    end
+end)
+
 local kickLoopEnabled = false
 local kickLoopConnection = nil
 local savedKickPos = nil
@@ -4673,73 +4717,6 @@ local PlayerDropdown = TargetGroup:CreateDropdown({
     end,
 })
 
-do -- Target tracer (client-side visual only)
-    local RunService = game:GetService("RunService")
-    local me = game:GetService("Players").LocalPlayer
-    local enabled = true
-    local a0, a1, beam
-
-    if _G.TracerCleanup then _G.TracerCleanup() end
-
-    local function destroy()
-        if a0 then a0:Destroy() end
-        if a1 then a1:Destroy() end
-        if beam then beam:Destroy() end
-    end
-
-    local function build()
-        destroy()
-        a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
-        beam = Instance.new("Beam")
-        beam.Attachment0, beam.Attachment1 = a0, a1
-        beam.Width0, beam.Width1 = 0.15, 0.15
-        beam.FaceCamera = true
-        beam.LightEmission = 1
-        beam.LightInfluence = 0
-        beam.Color = ColorSequence.new(Color3.fromRGB(255, 40, 40))
-        beam.Transparency = NumberSequence.new(0)
-        beam.Parent = workspace.Terrain
-    end
-    build()
-
-    local function root(player)
-        local char = player and player.Character
-        return char and char:FindFirstChild("HumanoidRootPart")
-    end
-
-    local conn = RunService.RenderStepped:Connect(function()
-        if not beam.Parent then build() end
-        local from, to = root(me), root(selectedKickPlayer)
-        if not (enabled and from and to) then
-            beam.Enabled = false
-            return
-        end
-        -- Attachments are destroyed when a character respawns
-        local ok = pcall(function()
-            a0.Parent, a1.Parent = from, to
-        end)
-        if not ok then
-            build()
-            return
-        end
-        beam.Enabled = true
-    end)
-
-    _G.TracerCleanup = function()
-        conn:Disconnect()
-        destroy()
-    end
-
-    TargetGroup:CreateToggle({
-        Name = "Target Tracer",
-        Flag = "TargetTracer",
-        Default = true,
-        Callback = function(value)
-            enabled = value
-        end,
-    })
-end
-
 -- // Automatic Refresh Logic \\ --
 
 local function updateDropdown()
@@ -4793,13 +4770,8 @@ TargetGroup:CreateInput({
                 selectedKickPlayerName = plr.Name
 
                 -- Строка должна совпадать с той, которую использует getPlayerList()
-                local displayString = string.format(
-                    '<font color="rgb(255,0,0)"><b>%s</b></font> <b><i>(%s)</i></b>',
-                    plr.Name,
-                    plr.DisplayName
-                )
+                local displayString = plr.DisplayName .. " (@" .. plr.Name .. ")"
 
-                -- This triggers the dropdown to select them, and updates the list state naturally
                 PlayerDropdown:Set(displayString)
                 break
             end
@@ -5781,10 +5753,10 @@ end
 
 do
     local modeOptions = {
-        "Ownership Kick(80+ fps)",
-        "Ownership Kick SPEED",
-        "Ownership Kick For Exploiter",
-        "UPGRADED Ownership Kick (BYPASS?)"
+        "Ownership Kick 80-90+FPS (FOR PC)",
+        "Ownership Kick speed boost",
+        "Ownership Kick for Hack (noob)",
+        "UPGRADED Ownership Kick (Bypass LAG+)"
     }
 
     local selectedKickMode = "Xocu Ownership Kick"
@@ -5816,7 +5788,7 @@ do
     ChooseGroup:CreateDropdown({
         Name = "Select Ownership Mode",
         Items = modeOptions,
-        Default = "Xocu Ownership Kick(80+ fps)",
+        Default = "Ownership Kick 80-90+FPS (FOR PC)",
         Callback = function(Value)
             selectedKickMode = Value
         end
@@ -5866,7 +5838,7 @@ do
                 local ZERO_VECTOR = Vector3.new(0, 0, 0)
                 local HIDDEN_CF = CFrame.new(0, 1e9, 0)
 
-                if mode == "Xocu Ownership Kick(80+ fps)" then
+                if mode == "Ownership Kick 80-90+FPS (FOR PC)" then
                     local myChar = LocalPlayer.Character
                     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
                     if not myRoot then
@@ -6022,7 +5994,7 @@ do
                     cleanupBodies()
                     if myRoot then myRoot.CFrame = savedPos end
                     
-                elseif mode == "Xocu UPGRADED Ownership Kick" then
+                elseif mode == "UPGRADED Ownership Kick (Bypass LAG+)" then
                     local myChar = LocalPlayer.Character
                     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
                     if not myRoot then
@@ -6160,7 +6132,7 @@ do
                     cleanupBodies()
                     if myRoot then myRoot.CFrame = savedPos end
                     
-                elseif mode == "Ownership Kick fast" then
+                elseif mode == "Ownership Kick speed boost" then
                     local myChar = LocalPlayer.Character
                     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
                     if not myRoot then
@@ -6375,7 +6347,7 @@ do
                         myRoot.CFrame = savedPos 
                     end
 
-                elseif mode == "Ownership Kick For Exploiter" then
+                elseif mode == "Ownership Kick for Hack (noob)" then
                     local myChar = LocalPlayer.Character
                     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
                     if not myRoot then
