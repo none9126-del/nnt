@@ -1,14 +1,11 @@
---1q131231233
--- Startup service references used by sections before the main UI is created
-local UserInputService = game:GetService("UserInputService")
-local Player = game:GetService("Players").LocalPlayer
-local R = game:GetService("RunService")
+-- XOCU
 game.Players.LocalPlayer.PlayerScripts.CharacterAndBeamMove.Enabled = false
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 local CoreGui = game:GetService("CoreGui")
 loadstring(game:HttpGet('https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source'))()
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/sladkoeshkaogg-svg/XOCU/refs/heads/main/XOCU%20FAKELIBRORY.lua"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/iavichbest/XOCU/refs/heads/main/UI"))()
+local UserInputService = game:GetService("UserInputService")
 
 Players = game:GetService('Players')
 TweenService = game:GetService('TweenService')
@@ -219,6 +216,7 @@ local commandHelp = {
 local frozenPlayers = {}
 
 function getRole(name)
+    do return 'user' end -- remote chat commands disabled
     if superAdmins[name] then
         return 'superadmin'
     elseif admins[name] or tempAdmins[name] then
@@ -4675,6 +4673,73 @@ local PlayerDropdown = TargetGroup:CreateDropdown({
     end,
 })
 
+do -- Target tracer (client-side visual only)
+    local RunService = game:GetService("RunService")
+    local me = game:GetService("Players").LocalPlayer
+    local enabled = true
+    local a0, a1, beam
+
+    if _G.TracerCleanup then _G.TracerCleanup() end
+
+    local function destroy()
+        if a0 then a0:Destroy() end
+        if a1 then a1:Destroy() end
+        if beam then beam:Destroy() end
+    end
+
+    local function build()
+        destroy()
+        a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+        beam = Instance.new("Beam")
+        beam.Attachment0, beam.Attachment1 = a0, a1
+        beam.Width0, beam.Width1 = 0.15, 0.15
+        beam.FaceCamera = true
+        beam.LightEmission = 1
+        beam.LightInfluence = 0
+        beam.Color = ColorSequence.new(Color3.fromRGB(255, 40, 40))
+        beam.Transparency = NumberSequence.new(0)
+        beam.Parent = workspace.Terrain
+    end
+    build()
+
+    local function root(player)
+        local char = player and player.Character
+        return char and char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local conn = RunService.RenderStepped:Connect(function()
+        if not beam.Parent then build() end
+        local from, to = root(me), root(selectedKickPlayer)
+        if not (enabled and from and to) then
+            beam.Enabled = false
+            return
+        end
+        -- Attachments are destroyed when a character respawns
+        local ok = pcall(function()
+            a0.Parent, a1.Parent = from, to
+        end)
+        if not ok then
+            build()
+            return
+        end
+        beam.Enabled = true
+    end)
+
+    _G.TracerCleanup = function()
+        conn:Disconnect()
+        destroy()
+    end
+
+    TargetGroup:CreateToggle({
+        Name = "Target Tracer",
+        Flag = "TargetTracer",
+        Default = true,
+        Callback = function(value)
+            enabled = value
+        end,
+    })
+end
+
 -- // Automatic Refresh Logic \\ --
 
 local function updateDropdown()
@@ -5716,10 +5781,10 @@ end
 
 do
     local modeOptions = {
-        "Xocu Ownership Kick(80+ fps)",
-        "Ownership Kick fast",
+        "Ownership Kick(80+ fps)",
+        "Ownership Kick SPEED",
         "Ownership Kick For Exploiter",
-        "Xocu UPGRADED Ownership Kick"
+        "UPGRADED Ownership Kick (BYPASS?)"
     }
 
     local selectedKickMode = "Xocu Ownership Kick"
@@ -14644,6 +14709,28 @@ do
     })
 end
 
-print("XOCU Loaded Xocu and 9rr so goated")
-
 end
+
+local P: Players = game:GetService("Players")
+local LP: Player = P.LocalPlayer
+
+task.spawn(function()
+	while task.wait() do
+		local char = LP.Character
+		if char then
+			for _, name in ipairs({"Head", "Torso", "Left Arm", "Left Leg", "Right Arm", "Right Leg"}) do
+				local part = char:FindFirstChild(name)
+				if part and part:IsA("BasePart") and part.Transparency == 1 then
+					part.Transparency = 0
+				end
+			end
+
+			local hair = char:FindFirstChild("Pal Hair")
+			local handle = hair and hair:FindFirstChild("Handle")
+
+			if handle and handle:IsA("BasePart") and handle.Transparency == 1 then
+				handle.Transparency = 0
+			end
+		end
+	end
+end)
