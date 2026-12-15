@@ -8382,7 +8382,7 @@ end
     end,
 })
 
-    -- Suspicious Activity Log: automatic Anti-Kick + possible Anti-Grab monitor
+    -- Suspicious Activity Log: Anti-Kick only (automatic)
     do
         local Players = game:GetService("Players")
         local LocalPlayer = Players.LocalPlayer
@@ -8392,10 +8392,9 @@ end
 
         local DETECT_COOLDOWN = 8
         local lastAlert = {}
-        local activeGrabChecks = {}
         local running = true
 
-        -- Center-screen notification (no toggle/button; starts automatically).
+        -- Center-screen notification; no extra toggle/button.
         local playerGui = LocalPlayer:WaitForChild("PlayerGui")
         local oldGui = playerGui:FindFirstChild("XOCUSuspiciousAlert")
         if oldGui then oldGui:Destroy() end
@@ -8435,19 +8434,18 @@ end
 
         local alertQueue = {}
         local showingAlert = false
-        local function showAlert(category, player)
+        local function showAlert(player)
             if not player or player == LocalPlayer then return end
             local now = os.clock()
-            local key = category .. ":" .. tostring(player.UserId)
+            local key = tostring(player.UserId)
             if lastAlert[key] and now - lastAlert[key] < DETECT_COOLDOWN then return end
             lastAlert[key] = now
-            table.insert(alertQueue, category .. "  |  " .. player.Name)
+            table.insert(alertQueue, "POSSIBLE ANTI-KICK  |  " .. player.Name)
             if showingAlert then return end
             showingAlert = true
             task.spawn(function()
                 while #alertQueue > 0 and alertGui.Parent do
-                    local message = table.remove(alertQueue, 1)
-                    alertText.Text = message
+                    alertText.Text = table.remove(alertQueue, 1)
                     alertText.TextTransparency = 1
                     alertText.TextStrokeTransparency = 1
                     pcall(function() alertSound:Play() end)
@@ -8466,27 +8464,27 @@ end
             end)
         end
 
-        local function getRoot(player)
-            local char = player and player.Character
-            return char and char:FindFirstChild("HumanoidRootPart")
+        local function getReferencePart(player)
+            local character = player and player.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if not root then return nil end
+            local firePart = root:FindFirstChild("FirePlayerPart")
+            return (firePart and firePart:IsA("BasePart")) and firePart or root
         end
 
-        -- Anti-Kick: only accept the item when it is spatially attached to its owner's body.
-        local function isNearOwner(item, owner)
-            local root = getRoot(owner)
-            if not root or not item then return false end
-            local hitbox = item:FindFirstChild("Hitbox", true)
-            local sticky = item:FindFirstChild("StickyPart", true)
-            local firePart = root:FindFirstChild("FirePlayerPart")
-            if sticky and sticky:IsA("BasePart") and firePart and firePart:IsA("BasePart") then
-                local localPos = firePart.CFrame:PointToObjectSpace(sticky.Position)
-                local centerOffset = (localPos - Vector3.new(0, 0, 0)).Magnitude
-                local rearOffset = (localPos - Vector3.new(0, 0, 0.45)).Magnitude
-                return math.min(centerOffset, rearOffset) <= 1.25
+        -- The Anti-Kick [ITEM] implementation keeps AntiKickItem.SoundPart
+        -- aligned with the owner's FirePlayerPart/HRP. Do not require shurikens.
+        local function isAntiKickItemAttached(item, owner)
+            if not item or item.Name ~= "AntiKickItem" then return false end
+            local reference = getReferencePart(owner)
+            if not reference then return false end
+            local soundPart = item:FindFirstChild("SoundPart", true)
+            if soundPart and soundPart:IsA("BasePart") then
+                return (soundPart.Position - reference.Position).Magnitude <= 4
             end
+            local hitbox = item:FindFirstChild("Hitbox", true)
             if hitbox and hitbox:IsA("BasePart") then
-                local reference = firePart or root
-                return (hitbox.Position - reference.Position).Magnitude <= 4.5
+                return (hitbox.Position - reference.Position).Magnitude <= 4
             end
             return false
         end
@@ -8497,102 +8495,11 @@ end
                     local folder = Workspace:FindFirstChild(owner.Name .. "SpawnedInToys")
                     if folder then
                         for _, item in ipairs(folder:GetChildren()) do
-                            if item.Name == "AntiKickItem" or item.Name == "AntiKick"
-                                or item.Name == "AntiKick1" or item.Name == "AntiKick2"
-                                or item.Name == "NinjaShuriken" then
-                                if isNearOwner(item, owner) then
-                                    showAlert("POSSIBLE ANTI-KICK", owner)
-                                    break
-                                end
+                            if isAntiKickItemAttached(item, owner) then
+                                showAlert(owner)
+                                break
                             end
                         end
-                    end
-                end
-            end
-
-            -- Shuriken can be stored under a plot rather than SpawnedInToys.
-            for _, weld in ipairs(Workspace:GetDescendants()) do
-                if weld.Name == "StickyWeld" then
-                    local p0, p1
-                    pcall(function() p0, p1 = weld.Part0, weld.Part1 end)
-                    local firePart = (p0 and p0.Name == "FirePlayerPart" and p0)
-                        or (p1 and p1.Name == "FirePlayerPart" and p1)
-                    if firePart and firePart:IsA("BasePart") then
-                        local char = firePart:FindFirstAncestorOfClass("Model")
-                        local owner = char and Players:GetPlayerFromCharacter(char)
-                        local sticky = p0 == firePart and p1 or p0
-                        if owner and owner ~= LocalPlayer and sticky and sticky:IsA("BasePart")
-                            and (function()
-                                local localPos = firePart.CFrame:PointToObjectSpace(sticky.Position)
-                                local centerOffset = (localPos - Vector3.new(0, 0, 0)).Magnitude
-                                local rearOffset = (localPos - Vector3.new(0, 0, 0.45)).Magnitude
-                                return math.min(centerOffset, rearOffset) <= 1.25
-                            end)() then
-                            local toy = sticky:FindFirstAncestorOfClass("Model")
-                            if toy and (toy.Name == "AntiKick" or toy.Name == "AntiKick1"
-                                or toy.Name == "AntiKick2" or toy.Name == "NinjaShuriken") then
-                                showAlert("POSSIBLE ANTI-KICK", owner)
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        -- Anti-Grab heuristic: a confirmed PartOwner link plus sustained mismatch
-        -- between grabber movement and target movement. Still a suspicion, not proof.
-        local function getPartOwnerName(head)
-            local ownerValue = head and head:FindFirstChild("PartOwner")
-            if not ownerValue then return nil end
-            local ok, value = pcall(function() return ownerValue.Value end)
-            if not ok then return nil end
-            if typeof(value) == "Instance" and value:IsA("Player") then return value.Name end
-            if typeof(value) == "Instance" then
-                local p = Players:GetPlayerFromCharacter(value)
-                return p and p.Name or nil
-            end
-            if typeof(value) == "string" and value ~= "" then return value end
-            return nil
-        end
-
-        local function checkAntiGrab()
-            local now = os.clock()
-            for _, target in ipairs(Players:GetPlayers()) do
-                if target ~= LocalPlayer then
-                    local char = target.Character
-                    local head = char and char:FindFirstChild("Head")
-                    local holderName = getPartOwnerName(head)
-                    local holder = holderName and Players:FindFirstChild(holderName)
-                    local targetRoot = getRoot(target)
-                    local holderRoot = getRoot(holder)
-                    if holder and holder ~= target and holder ~= LocalPlayer and targetRoot and holderRoot then
-                        local state = activeGrabChecks[target.UserId]
-                        if not state or state.holderUserId ~= holder.UserId then
-                            activeGrabChecks[target.UserId] = {
-                                holderUserId = holder.UserId,
-                                started = now,
-                                targetStart = targetRoot.Position,
-                                holderStart = holderRoot.Position,
-                                lastAlerted = false,
-                            }
-                        else
-                            local elapsed = now - state.started
-                            if elapsed >= 2.0 and not state.lastAlerted then
-                                local holderMoved = (holderRoot.Position - state.holderStart).Magnitude
-                                local targetMoved = (targetRoot.Position - state.targetStart).Magnitude
-                                if holderMoved >= 5 and targetMoved <= 1.5 then
-                                    state.lastAlerted = true
-                                    showAlert("POSSIBLE ANTI-GRAB", target)
-                                else
-                                    -- Refresh the observation window while the grab link remains.
-                                    state.started = now
-                                    state.targetStart = targetRoot.Position
-                                    state.holderStart = holderRoot.Position
-                                end
-                            end
-                        end
-                    else
-                        activeGrabChecks[target.UserId] = nil
                     end
                 end
             end
@@ -8601,12 +8508,10 @@ end
         task.spawn(function()
             while running and alertGui.Parent do
                 pcall(checkAntiKick)
-                pcall(checkAntiGrab)
-                task.wait(0.75)
+                task.wait(0.5)
             end
         end)
 
-        -- Clean up if this UI is removed/reloaded.
         alertGui.AncestryChanged:Connect(function(_, parent)
             if not parent then
                 running = false
