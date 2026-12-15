@@ -8464,40 +8464,43 @@ end
             end)
         end
 
-        local function getReferencePart(player)
+        -- Resonance Give Anti-Kick uses a NinjaShuriken whose StickyWeld.Part1
+        -- is the selected player's RagdollTouchedHitbox (not AntiKickItem).
+        local function findProtectedHitbox(player)
             local character = player and player.Character
-            local root = character and character:FindFirstChild("HumanoidRootPart")
-            if not root then return nil end
-            local firePart = root:FindFirstChild("FirePlayerPart")
-            return (firePart and firePart:IsA("BasePart")) and firePart or root
-        end
-
-        -- The Anti-Kick [ITEM] implementation keeps AntiKickItem.SoundPart
-        -- aligned with the owner's FirePlayerPart/HRP. Do not require shurikens.
-        local function isAntiKickItemAttached(item, owner)
-            if not item or item.Name ~= "AntiKickItem" then return false end
-            local reference = getReferencePart(owner)
-            if not reference then return false end
-            local soundPart = item:FindFirstChild("SoundPart", true)
-            if soundPart and soundPart:IsA("BasePart") then
-                return (soundPart.Position - reference.Position).Magnitude <= 4
-            end
-            local hitbox = item:FindFirstChild("Hitbox", true)
-            if hitbox and hitbox:IsA("BasePart") then
-                return (hitbox.Position - reference.Position).Magnitude <= 4
-            end
-            return false
+            if not character then return nil end
+            local root = character:FindFirstChild("HumanoidRootPart")
+            return root and root:FindFirstChild("RagdollTouchedHitbox")
         end
 
         local function checkAntiKick()
-            for _, owner in ipairs(Players:GetPlayers()) do
-                if owner ~= LocalPlayer then
-                    local folder = Workspace:FindFirstChild(owner.Name .. "SpawnedInToys")
-                    if folder then
-                        for _, item in ipairs(folder:GetChildren()) do
-                            if isAntiKickItemAttached(item, owner) then
-                                showAlert(owner)
-                                break
+            local protectedHitboxes = {}
+            for _, target in ipairs(Players:GetPlayers()) do
+                if target ~= LocalPlayer then
+                    local hitbox = findProtectedHitbox(target)
+                    if hitbox then
+                        protectedHitboxes[hitbox] = target
+                    end
+                end
+            end
+
+            if next(protectedHitboxes) == nil then return end
+
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj.Name == "StickyWeld" then
+                    local part1
+                    local ok = pcall(function()
+                        part1 = obj.Part1
+                    end)
+
+                    if ok and part1 then
+                        local target = protectedHitboxes[part1]
+                        if target then
+                            local toy = obj:FindFirstAncestorOfClass("Model")
+                            local stickyPart = obj.Parent
+                            if toy and toy.Name == "NinjaShuriken"
+                                and stickyPart and stickyPart.Name == "StickyPart" then
+                                showAlert(target)
                             end
                         end
                     end
