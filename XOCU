@@ -8390,11 +8390,13 @@ end
         local SoundService = game:GetService("SoundService")
         local Workspace = game:GetService("Workspace")
 
-        local DETECT_COOLDOWN = 8
-        local lastAlert = {}
+        -- A player is alerted once per attachment round. The alert becomes
+        -- available again only after all suspicious attachments are gone.
+        local ATTACHMENT_RESET_DELAY = 1.5
+        local BACKUP_MAX_DISTANCE = 3
+        local playerAlertState = {}
         local running = true
 
-        -- Center-screen notification; no extra toggle/button.
         local playerGui = LocalPlayer:WaitForChild("PlayerGui")
         local oldGui = playerGui:FindFirstChild("XOCUSuspiciousAlert")
         if oldGui then oldGui:Destroy() end
@@ -8434,28 +8436,40 @@ end
 
         local alertQueue = {}
         local showingAlert = false
+
         local function showAlert(player, alertType)
             if not player or player == LocalPlayer then return end
-            local now = os.clock()
             local key = tostring(player.UserId)
-            if lastAlert[key] and now - lastAlert[key] < DETECT_COOLDOWN then return end
-            lastAlert[key] = now
-            local label = alertType or "POSSIBLE ANTI-KICK"
-            table.insert(alertQueue, label .. "  |  " .. player.Name)
+            local state = playerAlertState[key]
+            if state and state.alerted then return end
+
+            state = state or {}
+            state.alerted = true
+            state.lastSeen = os.clock()
+            playerAlertState[key] = state
+
+            table.insert(alertQueue, (alertType or "POSSIBLE ANTI-KICK") .. "  |  " .. player.Name)
             if showingAlert then return end
+
             showingAlert = true
             task.spawn(function()
                 while #alertQueue > 0 and alertGui.Parent do
                     alertText.Text = table.remove(alertQueue, 1)
                     alertText.TextTransparency = 1
                     alertText.TextStrokeTransparency = 1
-                    pcall(function() alertSound:Play() end)
+                    pcall(function()
+                        alertSound:Play()
+                    end)
+
                     TweenService:Create(alertText, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                        TextTransparency = 0, TextStrokeTransparency = 0.25
+                        TextTransparency = 0,
+                        TextStrokeTransparency = 0.25
                     }):Play()
+
                     task.wait(2.4)
                     local fade = TweenService:Create(alertText, TweenInfo.new(0.65, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-                        TextTransparency = 1, TextStrokeTransparency = 1
+                        TextTransparency = 1,
+                        TextStrokeTransparency = 1
                     })
                     fade:Play()
                     fade.Completed:Wait()
@@ -8465,8 +8479,6 @@ end
             end)
         end
 
-        -- Detect Anti-Kick shurikens by their actual weld connection to a
-        -- player's character, rather than assuming a fixed Hitbox location.
         local antiKickToyNames = {
             NinjaShuriken = true,
             AntiKick = true,
@@ -8499,24 +8511,48 @@ end
 
             local toy = otherPart:FindFirstAncestorOfClass("Model")
             if not toy then return false end
-
-            -- The two custom tags are used by the supplied Anti-Kick script.
-            -- Also accept the original toy name used before it is renamed.
             local stickyPart = toy:FindFirstChild("StickyPart")
             if not stickyPart or otherPart ~= stickyPart then return false end
 
             if antiKickToyNames[toy.Name] then return true end
-
-            -- Some versions rename the model. In that case also require
-            -- the shuriken's characteristic visual parts.
             return toy:FindFirstChild("Pyramid") ~= nil
                 or toy:FindFirstChild("Main") ~= nil
         end
 
+        -- Backup is intentionally narrow: only weapon-like external objects
+        -- are considered, not every arbitrary model joined to a character.
+        local suspiciousNameParts = {
+            "shuriken", "antikick", "kunai", "sword", "blade",
+            "knife", "dagger", "weapon"
+        }
+
+        local function isSuspiciousExternalObject(externalPart, targetPart)
+            if not externalPart or not targetPart or not externalPart:IsA("BasePart") then
+                return false
+            end
+
+            local container = externalPart:FindFirstAncestorOfClass("Tool")
+                or externalPart:FindFirstAncestorOfClass("Model")
+            if not container then return false end
+
+            local lowerName = string.lower(container.Name)
+            local nameMatches = false
+            for _, token in ipairs(suspiciousNameParts) do
+                if string.find(lowerName, token, 1, true) then
+                    nameMatches = true
+                    break
+                end
+            end
+            if not nameMatches then return false end
+
+            local distance = (externalPart.Position - targetPart.Position).Magnitude
+            return distance <= BACKUP_MAX_DISTANCE
+        end
+
         local function checkAntiKick()
-            -- Primary detector: known Anti-Kick shuriken connected by StickyWeld.
-            -- Backup detector: an external model/weapon physically jointed to
-            -- another player's character, even if its model has a different name.
+            local now = os.clock()
+            local seenThisScan = {}
+
             for _, obj in ipairs(Workspace:GetDescendants()) do
                 local isJoint = obj:IsA("JointInstance") or obj:IsA("WeldConstraint")
                 if isJoint then
@@ -8532,34 +8568,35 @@ end
                         local targetPart = player0 and part0 or (player1 and part1)
                         local externalPart = player0 and part1 or (player1 and part0)
 
-                        if target and targetPart and externalPart then
-                            -- Ignore joints between two player characters.
-                            local externalPlayer = getPlayerFromPart(externalPart)
-                            if not externalPlayer then
-                                -- Primary Anti-Kick signature.
-                                if obj.Name == "StickyWeld" and isAntiKickToy(obj, targetPart) then
-                                    showAlert(target)
+                        if target and targetPart and externalPart and not getPlayerFromPart(externalPart) then
+                            local alertType
+
+                            if obj.Name == "StickyWeld" and isAntiKickToy(obj, targetPart) then
+                                alertType = "POSSIBLE ANTI-KICK"
+                            elseif isSuspiciousExternalObject(externalPart, targetPart) then
+                                alertType = "SUSPICIOUS WEAPON ATTACHMENT"
+                            end
+
+                            if alertType then
+                                local key = tostring(target.UserId)
+                                seenThisScan[key] = true
+                                local state = playerAlertState[key]
+                                if not state or not state.alerted then
+                                    showAlert(target, alertType)
                                 else
-                                    -- Backup signature: a non-character model is
-                                    -- physically attached to this player's body.
-                                    -- Accessories/equipped tools parented to the
-                                    -- character are naturally excluded because
-                                    -- their parts are descendants of the character.
-                                    local character = target.Character
-                                    local externalModel = externalPart:FindFirstAncestorOfClass("Model")
-                                    local externalTool = externalPart:FindFirstAncestorOfClass("Tool")
-                                    local externalContainer = externalModel or externalTool
-                                    if character
-                                        and not externalPart:IsDescendantOf(character)
-                                        and externalContainer
-                                        and not getPlayerFromPart(externalPart)
-                                        and externalContainer ~= character then
-                                        showAlert(target, "SUSPICIOUS ATTACHMENT")
-                                    end
+                                    state.lastSeen = now
                                 end
                             end
                         end
                     end
+                end
+            end
+
+            -- Reset only after no matching attachment has been seen for a
+            -- short continuous period; a later new attachment is a new round.
+            for key, state in pairs(playerAlertState) do
+                if not seenThisScan[key] and now - (state.lastSeen or 0) >= ATTACHMENT_RESET_DELAY then
+                    playerAlertState[key] = nil
                 end
             end
         end
@@ -8574,7 +8611,9 @@ end
         alertGui.AncestryChanged:Connect(function(_, parent)
             if not parent then
                 running = false
-                pcall(function() alertSound:Destroy() end)
+                pcall(function()
+                    alertSound:Destroy()
+                end)
             end
         end)
     end
