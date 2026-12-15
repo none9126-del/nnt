@@ -8386,7 +8386,10 @@ end
     do
         local antiKickNotifyEnabled = false
         local antiKickNotifyTask = nil
-        local antiKickSeen = setmetatable({}, { __mode = "k" })
+        -- Per-player/slot timer: prevents duplicate popups while one is visible,
+        -- then allows a fresh alert after the previous 6-second notification ends.
+        local antiKickLastNotify = {}
+        local ANTI_KICK_NOTIFY_DURATION = 6
 
         local function classifyAntiKickSlot(toy, stickyPart, weld, firePart)
             -- The supplied script tags its two objects explicitly after spawning.
@@ -8430,13 +8433,15 @@ end
                                 if firePart then
                                     local character = firePart:FindFirstAncestorOfClass("Model")
                                     local owner = character and Players:GetPlayerFromCharacter(character)
-                                    if owner then
+                                    -- Only report other players. Never notify for the local player's own object.
+                                    if owner and owner ~= LocalPlayer then
                                         local slot = classifyAntiKickSlot(toy, obj, weld, firePart)
                                         local key = tostring(owner.UserId) .. ":" .. slot
-                                        if not antiKickSeen[obj] then antiKickSeen[obj] = {} end
-                                        if not antiKickSeen[obj][key] then
-                                            antiKickSeen[obj][key] = true
-                                            notify("Anti Kick Notify", owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot, 6)
+                                        local now = tick()
+                                        local last = antiKickLastNotify[key] or 0
+                                        if now - last >= ANTI_KICK_NOTIFY_DURATION then
+                                            antiKickLastNotify[key] = now
+                                            notify("Anti Kick Notify", owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot, ANTI_KICK_NOTIFY_DURATION)
                                         end
                                     end
                                 end
@@ -8455,7 +8460,7 @@ end
                 antiKickNotifyEnabled = Value
                 if Value then
                     if antiKickNotifyTask then task.cancel(antiKickNotifyTask) end
-                    antiKickSeen = setmetatable({}, { __mode = "k" })
+                    antiKickLastNotify = {}
                     antiKickNotifyTask = task.spawn(function()
                         while antiKickNotifyEnabled do
                             pcall(scanAntiKickObjects)
@@ -8468,7 +8473,7 @@ end
                         task.cancel(antiKickNotifyTask)
                         antiKickNotifyTask = nil
                     end
-                    antiKickSeen = setmetatable({}, { __mode = "k" })
+                    antiKickLastNotify = {}
                 end
             end,
         })
