@@ -8414,37 +8414,54 @@ end
         end
 
         local function scanAntiKickObjects()
-            for _, obj in ipairs(workspace:GetDescendants()) do
-                if obj:IsA("BasePart") and obj.Name == "StickyPart" then
-                    local toy = obj:FindFirstAncestorOfClass("Model")
-                    if toy then
-                        local isCandidate = toy.Name == "AntiKick1" or toy.Name == "AntiKick2"
-                            or toy.Name == "AntiKick" or toy.Name == "NinjaShuriken"
-                        if isCandidate then
-                            local weld = obj:FindFirstChild("StickyWeld", true)
-                                or toy:FindFirstChild("StickyWeld", true)
-                            if weld then
-                                local part0, part1
-                                pcall(function() part0 = weld.Part0 end)
-                                pcall(function() part1 = weld.Part1 end)
-                                local firePart
-                                if part0 and part0.Name == "FirePlayerPart" then firePart = part0 end
-                                if part1 and part1.Name == "FirePlayerPart" then firePart = part1 end
-                                if firePart then
-                                    local character = firePart:FindFirstAncestorOfClass("Model")
-                                    local owner = character and Players:GetPlayerFromCharacter(character)
-                                    -- Only report other players. Never notify for the local player's own object.
-                                    if owner and owner ~= LocalPlayer then
-                                        local slot = classifyAntiKickSlot(toy, obj, weld, firePart)
-                                        local key = tostring(owner.UserId) .. ":" .. slot
-                                        local now = tick()
-                                        local last = antiKickLastNotify[key] or 0
-                                        if now - last >= ANTI_KICK_NOTIFY_DURATION then
-                                            antiKickLastNotify[key] = now
-                                            notify("Anti Kick Notify", owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot, ANTI_KICK_NOTIFY_DURATION)
-                                        end
-                                    end
+            -- Detect by the actual attachment weld, not the toy/model name.
+            -- Different client scripts may rename the shuriken or its parts.
+            for _, weld in ipairs(workspace:GetDescendants()) do
+                if weld.Name == "StickyWeld" then
+                    local part0, part1
+                    pcall(function()
+                        part0 = weld.Part0
+                        part1 = weld.Part1
+                    end)
+
+                    local firePart, stickyPart
+                    if part0 and part0:IsA("BasePart") and part0.Name == "FirePlayerPart" then
+                        firePart, stickyPart = part0, part1
+                    elseif part1 and part1:IsA("BasePart") and part1.Name == "FirePlayerPart" then
+                        firePart, stickyPart = part1, part0
+                    end
+
+                    if firePart and stickyPart and stickyPart:IsA("BasePart") then
+                        local character = firePart:FindFirstAncestorOfClass("Model")
+                        local owner = character and Players:GetPlayerFromCharacter(character)
+
+                        -- Ignore the local player's own attachment.
+                        if owner and owner ~= LocalPlayer then
+                            local relativePosition
+                            pcall(function()
+                                relativePosition = firePart.CFrame:PointToObjectSpace(stickyPart.Position)
+                            end)
+
+                            local slot = "Position unknown"
+                            if relativePosition then
+                                local distance = relativePosition.Magnitude
+                                if distance <= 0.16 then
+                                    slot = "Position 1"
+                                elseif math.abs(distance - 0.45) <= 0.18 then
+                                    slot = "Position 2"
                                 end
+                            end
+
+                            local key = tostring(owner.UserId) .. ":" .. slot
+                            local now = tick()
+                            local last = antiKickLastNotify[key] or 0
+                            if now - last >= ANTI_KICK_NOTIFY_DURATION then
+                                antiKickLastNotify[key] = now
+                                notify(
+                                    "Anti Kick Notify",
+                                    owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot,
+                                    ANTI_KICK_NOTIFY_DURATION
+                                )
                             end
                         end
                     end
