@@ -8382,57 +8382,63 @@ end
     end,
 })
 
-    -- Anti Kick Notify (passive detector; does not spawn, move, or destroy toys)
+    -- Anti Kick Notify (passive detector; only observes replicated objects)
     do
         local antiKickNotifyEnabled = false
         local antiKickNotifyTask = nil
         local antiKickSeen = setmetatable({}, { __mode = "k" })
 
-        local function getAntiKickSlot(stickyPart, weld)
-            local toy = stickyPart:FindFirstAncestorOfClass("Model")
-            if toy then
-                if toy.Name == "AntiKick1" then return "Position 1" end
-                if toy.Name == "AntiKick2" then return "Position 2" end
-                if toy.Name ~= "NinjaShuriken" and toy.Name ~= "AntiKick" then
-                    -- Other toy types are ignored.
-                    return nil
-                end
-            else
-                return nil
-            end
+        local function classifyAntiKickSlot(toy, stickyPart, weld, firePart)
+            -- The supplied script tags its two objects explicitly after spawning.
+            if toy.Name == "AntiKick1" then return "Position 1" end
+            if toy.Name == "AntiKick2" then return "Position 2" end
 
-            -- The supplied script sends offsets (0,0,0) and (0,0,0.45).
-            -- StickyWeld.C0 is the usual stored offset; C1 is checked as a fallback.
-            local offsets = {}
-            pcall(function() table.insert(offsets, weld.C0.Position) end)
-            pcall(function() table.insert(offsets, weld.C1.Position) end)
-            for _, pos in ipairs(offsets) do
-                if math.abs(pos.X) <= 0.12 and math.abs(pos.Y) <= 0.12 then
-                    if math.abs(pos.Z) <= 0.12 then return "Position 1" end
-                    if math.abs(pos.Z - 0.45) <= 0.12 then return "Position 2" end
-                end
+            -- Some versions leave the original toy name, so infer the slot from
+            -- the replicated attachment offset. Compare magnitudes because the
+            -- attachment CFrame also applies a 90-degree rotation.
+            local candidates = {}
+            pcall(function() table.insert(candidates, weld.C0.Position.Magnitude) end)
+            pcall(function() table.insert(candidates, weld.C1.Position.Magnitude) end)
+            pcall(function()
+                table.insert(candidates, firePart.CFrame:PointToObjectSpace(stickyPart.Position).Magnitude)
+            end)
+
+            for _, distance in ipairs(candidates) do
+                if distance <= 0.16 then return "Position 1" end
+                if math.abs(distance - 0.45) <= 0.18 then return "Position 2" end
             end
-            return nil
+            return "Position unknown"
         end
 
         local function scanAntiKickObjects()
             for _, obj in ipairs(workspace:GetDescendants()) do
                 if obj:IsA("BasePart") and obj.Name == "StickyPart" then
-                    local weld = obj:FindFirstChild("StickyWeld")
-                    if weld and (weld:IsA("Weld") or weld:IsA("WeldConstraint") or weld:IsA("Motor6D")) then
-                        local attachedPart
-                        pcall(function() attachedPart = weld.Part1 end)
-                        if not attachedPart then pcall(function() attachedPart = weld.Part0 end) end
-                        if attachedPart and attachedPart.Name == "FirePlayerPart" then
-                            local character = attachedPart:FindFirstAncestorOfClass("Model")
-                            local owner = character and Players:GetPlayerFromCharacter(character)
-                            local slot = getAntiKickSlot(obj, weld)
-                            if owner and slot then
-                                local key = owner.UserId .. ":" .. slot
-                                if not antiKickSeen[obj] then antiKickSeen[obj] = {} end
-                                if not antiKickSeen[obj][key] then
-                                    antiKickSeen[obj][key] = true
-                                    notify("Anti Kick Notify", owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot, 6)
+                    local toy = obj:FindFirstAncestorOfClass("Model")
+                    if toy then
+                        local isCandidate = toy.Name == "AntiKick1" or toy.Name == "AntiKick2"
+                            or toy.Name == "AntiKick" or toy.Name == "NinjaShuriken"
+                        if isCandidate then
+                            local weld = obj:FindFirstChild("StickyWeld", true)
+                                or toy:FindFirstChild("StickyWeld", true)
+                            if weld then
+                                local part0, part1
+                                pcall(function() part0 = weld.Part0 end)
+                                pcall(function() part1 = weld.Part1 end)
+                                local firePart
+                                if part0 and part0.Name == "FirePlayerPart" then firePart = part0 end
+                                if part1 and part1.Name == "FirePlayerPart" then firePart = part1 end
+                                if firePart then
+                                    local character = firePart:FindFirstAncestorOfClass("Model")
+                                    local owner = character and Players:GetPlayerFromCharacter(character)
+                                    if owner then
+                                        local slot = classifyAntiKickSlot(toy, obj, weld, firePart)
+                                        local key = tostring(owner.UserId) .. ":" .. slot
+                                        if not antiKickSeen[obj] then antiKickSeen[obj] = {} end
+                                        if not antiKickSeen[obj][key] then
+                                            antiKickSeen[obj][key] = true
+                                            notify("Anti Kick Notify", owner.DisplayName .. " (" .. owner.Name .. ") detected - " .. slot, 6)
+                                        end
+                                    end
                                 end
                             end
                         end
@@ -8449,10 +8455,11 @@ end
                 antiKickNotifyEnabled = Value
                 if Value then
                     if antiKickNotifyTask then task.cancel(antiKickNotifyTask) end
+                    antiKickSeen = setmetatable({}, { __mode = "k" })
                     antiKickNotifyTask = task.spawn(function()
                         while antiKickNotifyEnabled do
                             pcall(scanAntiKickObjects)
-                            task.wait(0.5)
+                            task.wait(0.35)
                         end
                         antiKickNotifyTask = nil
                     end)
