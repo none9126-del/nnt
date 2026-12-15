@@ -8434,13 +8434,14 @@ end
 
         local alertQueue = {}
         local showingAlert = false
-        local function showAlert(player)
+        local function showAlert(player, alertType)
             if not player or player == LocalPlayer then return end
             local now = os.clock()
             local key = tostring(player.UserId)
             if lastAlert[key] and now - lastAlert[key] < DETECT_COOLDOWN then return end
             lastAlert[key] = now
-            table.insert(alertQueue, "POSSIBLE ANTI-KICK  |  " .. player.Name)
+            local label = alertType or "POSSIBLE ANTI-KICK"
+            table.insert(alertQueue, label .. "  |  " .. player.Name)
             if showingAlert then return end
             showingAlert = true
             task.spawn(function()
@@ -8464,43 +8465,98 @@ end
             end)
         end
 
-        -- Resonance Give Anti-Kick uses a NinjaShuriken whose StickyWeld.Part1
-        -- is the selected player's RagdollTouchedHitbox (not AntiKickItem).
-        local function findProtectedHitbox(player)
-            local character = player and player.Character
-            if not character then return nil end
-            local root = character:FindFirstChild("HumanoidRootPart")
-            return root and root:FindFirstChild("RagdollTouchedHitbox")
+        -- Detect Anti-Kick shurikens by their actual weld connection to a
+        -- player's character, rather than assuming a fixed Hitbox location.
+        local antiKickToyNames = {
+            NinjaShuriken = true,
+            AntiKick = true,
+            AntiKick1 = true,
+            AntiKick2 = true,
+        }
+
+        local function getPlayerFromPart(part)
+            if not part or not part:IsA("BasePart") then return nil end
+            for _, candidate in ipairs(Players:GetPlayers()) do
+                local character = candidate.Character
+                if candidate ~= LocalPlayer and character and part:IsDescendantOf(character) then
+                    return candidate
+                end
+            end
+            return nil
+        end
+
+        local function isAntiKickToy(weld, characterPart)
+            local otherPart
+            local ok = pcall(function()
+                local p0, p1 = weld.Part0, weld.Part1
+                if p0 == characterPart or (p0 and getPlayerFromPart(p0)) then
+                    otherPart = p1
+                elseif p1 == characterPart or (p1 and getPlayerFromPart(p1)) then
+                    otherPart = p0
+                end
+            end)
+            if not ok or not otherPart then return false end
+
+            local toy = otherPart:FindFirstAncestorOfClass("Model")
+            if not toy then return false end
+
+            -- The two custom tags are used by the supplied Anti-Kick script.
+            -- Also accept the original toy name used before it is renamed.
+            local stickyPart = toy:FindFirstChild("StickyPart")
+            if not stickyPart or otherPart ~= stickyPart then return false end
+
+            if antiKickToyNames[toy.Name] then return true end
+
+            -- Some versions rename the model. In that case also require
+            -- the shuriken's characteristic visual parts.
+            return toy:FindFirstChild("Pyramid") ~= nil
+                or toy:FindFirstChild("Main") ~= nil
         end
 
         local function checkAntiKick()
-            local protectedHitboxes = {}
-            for _, target in ipairs(Players:GetPlayers()) do
-                if target ~= LocalPlayer then
-                    local hitbox = findProtectedHitbox(target)
-                    if hitbox then
-                        protectedHitboxes[hitbox] = target
-                    end
-                end
-            end
-
-            if next(protectedHitboxes) == nil then return end
-
+            -- Primary detector: known Anti-Kick shuriken connected by StickyWeld.
+            -- Backup detector: an external model/weapon physically jointed to
+            -- another player's character, even if its model has a different name.
             for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj.Name == "StickyWeld" then
-                    local part1
+                local isJoint = obj:IsA("JointInstance") or obj:IsA("WeldConstraint")
+                if isJoint then
+                    local part0, part1
                     local ok = pcall(function()
-                        part1 = obj.Part1
+                        part0, part1 = obj.Part0, obj.Part1
                     end)
 
-                    if ok and part1 then
-                        local target = protectedHitboxes[part1]
-                        if target then
-                            local toy = obj:FindFirstAncestorOfClass("Model")
-                            local stickyPart = obj.Parent
-                            if toy and toy.Name == "NinjaShuriken"
-                                and stickyPart and stickyPart.Name == "StickyPart" then
-                                showAlert(target)
+                    if ok and part0 and part1 then
+                        local player0 = getPlayerFromPart(part0)
+                        local player1 = getPlayerFromPart(part1)
+                        local target = player0 or player1
+                        local targetPart = player0 and part0 or (player1 and part1)
+                        local externalPart = player0 and part1 or (player1 and part0)
+
+                        if target and targetPart and externalPart then
+                            -- Ignore joints between two player characters.
+                            local externalPlayer = getPlayerFromPart(externalPart)
+                            if not externalPlayer then
+                                -- Primary Anti-Kick signature.
+                                if obj.Name == "StickyWeld" and isAntiKickToy(obj, targetPart) then
+                                    showAlert(target)
+                                else
+                                    -- Backup signature: a non-character model is
+                                    -- physically attached to this player's body.
+                                    -- Accessories/equipped tools parented to the
+                                    -- character are naturally excluded because
+                                    -- their parts are descendants of the character.
+                                    local character = target.Character
+                                    local externalModel = externalPart:FindFirstAncestorOfClass("Model")
+                                    local externalTool = externalPart:FindFirstAncestorOfClass("Tool")
+                                    local externalContainer = externalModel or externalTool
+                                    if character
+                                        and not externalPart:IsDescendantOf(character)
+                                        and externalContainer
+                                        and not getPlayerFromPart(externalPart)
+                                        and externalContainer ~= character then
+                                        showAlert(target, "SUSPICIOUS ATTACHMENT")
+                                    end
+                                end
                             end
                         end
                     end
