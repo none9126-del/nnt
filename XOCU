@@ -535,7 +535,7 @@ function GetToggleState(flag) return ToggleStates[flag] or false end
 local Options = Library.Items or Library.Flags or {}
 local Toggles = Library.Flags or Library.Items or {}
 local Window = Library:CreateWindow({
-	Title = "XOCU",
+	Title = "Aize",
     Theme = {
         Font = "SciFi",
         ImageTransparency = 5,
@@ -556,7 +556,7 @@ local Window = Library:CreateWindow({
 	AutoSave = true,
 	ConfigFolder = "XOCU_Config",
     UiScale = 1.0,
-    CustomIcon = "82269833034303"
+    CustomIcon = "130680839848108"
 })
 local Tabs = {
     Main = Window:CreateTab("Main", true, "6023426915"),
