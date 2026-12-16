@@ -8382,6 +8382,226 @@ end
     end,
 })
 
+
+-- GVL HVH Notify additions (keeps the original XOCU Notify block/UI)
+do
+    local DebrisService = game:GetService("Debris")
+
+    -- 1) Kick Notify: detect known BlackHole/Kick objects and estimate nearest player.
+    local kickNotifyConnection = nil
+    local kickObjectNames = {
+        ["blackholekick"] = true,
+        ["blackholekicktweens(old)"] = true,
+        ["blackholekicktweens"] = true,
+        ["jhole"] = true,
+        ["blackhole"] = true,
+        ["black_hole"] = true,
+        ["voidhole"] = true,
+        ["singularity"] = true,
+    }
+
+    local function getClosestPlayerNotify(pos)
+        if not pos then return nil end
+        local closestPlayer, minDistance = nil, math.huge
+        for _, targetPlayer in ipairs(Players:GetPlayers()) do
+            local character = targetPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if root then
+                local distance = (root.Position - pos).Magnitude
+                if distance < minDistance then
+                    minDistance = distance
+                    closestPlayer = targetPlayer
+                end
+            end
+        end
+        return closestPlayer
+    end
+
+    VisualR:CreateToggle({
+        Name = "Kick Notify",
+        Flag = "XOCUKickNotify",
+        Default = false,
+        Callback = function(enabled)
+            if kickNotifyConnection then
+                kickNotifyConnection:Disconnect()
+                kickNotifyConnection = nil
+            end
+            if enabled then
+                kickNotifyConnection = Workspace.ChildAdded:Connect(function(obj)
+                    if not obj.Name or not kickObjectNames[obj.Name:lower()] then return end
+                    task.wait(0.1)
+                    local pos
+                    if obj:IsA("BasePart") then
+                        pos = obj.Position
+                    else
+                        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+                        if part then pos = part.Position end
+                    end
+                    local closestPlayer = getClosestPlayerNotify(pos)
+                    if closestPlayer then
+                        notify("KICK DETECTED", "Player: " .. closestPlayer.Name .. " (" .. closestPlayer.DisplayName .. ")", 5)
+                    end
+                end)
+                notify("Notify", "Kick Notify enabled", 2)
+            else
+                notify("Notify", "Kick Notify disabled", 2)
+            end
+        end,
+    })
+
+    -- 2) Packet V2 best notify: separate listener from XOCU's original Packet Notify.
+    local packetV2Enabled = false
+    local packetV2Connection = nil
+    local packetV2Cooldown = false
+    local function startPacketV2()
+        if packetV2Connection then packetV2Connection:Disconnect() end
+        local grabEvents = ReplicatedStorage:FindFirstChild("GrabEvents")
+        local extendGrabLine = grabEvents and grabEvents:FindFirstChild("ExtendGrabLine")
+        if not extendGrabLine then
+            notify("Packet V2", "ExtendGrabLine event not found", 3)
+            return
+        end
+        packetV2Connection = extendGrabLine.OnClientEvent:Connect(function(source, data)
+            if not packetV2Enabled or typeof(data) ~= "string" or packetV2Cooldown then return end
+            local stringLength = #data
+            if stringLength > 300 then
+                packetV2Cooldown = true
+                local approxMB = stringLength / (1024 * 1024)
+                notify("PACKET V2 BEST DETECTED", "Source: " .. tostring(source) .. "\nSize: " .. string.format("%.3f", approxMB) .. " MB", 5)
+                task.delay(5, function() packetV2Cooldown = false end)
+            end
+        end)
+    end
+
+    VisualR:CreateToggle({
+        Name = "Packet V2 best notify",
+        Flag = "XOCUPacketV2Notify",
+        Default = false,
+        Callback = function(enabled)
+            packetV2Enabled = enabled
+            if enabled then
+                startPacketV2()
+                notify("Notify", "Packet V2 best notify enabled", 2)
+            else
+                if packetV2Connection then
+                    packetV2Connection:Disconnect()
+                    packetV2Connection = nil
+                end
+                packetV2Cooldown = false
+                notify("Notify", "Packet V2 best notify disabled", 2)
+            end
+        end,
+    })
+
+    -- 3-5) Auto AntiLag Notify, Anti Paint, and Anti Blobman detectors.
+    local detectorState = {
+        AutoAntiLag = true,
+        AntiPaint = false,
+        AntiBlobman = false,
+        LastLagSource = nil,
+        GrabBeamCount = 0,
+        LastKunaiSource = nil,
+    }
+
+    VisualR:CreateToggle({
+        Name = "Auto AntiLag Notify",
+        Flag = "XOCUAutoAntiLagNotify",
+        Default = true,
+        Callback = function(value)
+            detectorState.AutoAntiLag = value
+        end,
+    })
+
+    VisualR:CreateToggle({
+        Name = "Anti Paint (Auto Destroy)",
+        Flag = "XOCUAntiPaint",
+        Default = false,
+        Callback = function(value)
+            detectorState.AntiPaint = value
+        end,
+    })
+
+    VisualR:CreateToggle({
+        Name = "Anti Blobman (Auto Disable Welds)",
+        Flag = "XOCUAntiBlobman",
+        Default = false,
+        Callback = function(value)
+            detectorState.AntiBlobman = value
+        end,
+    })
+
+    task.spawn(function()
+        local intervalStart = tick()
+        while task.wait(0.025) do
+            if tick() - intervalStart >= 0.1 then
+                if detectorState.GrabBeamCount >= 40 and detectorState.AutoAntiLag then
+                    local lagPlayer = detectorState.LastLagSource and Players:GetPlayerFromCharacter(detectorState.LastLagSource)
+                    if lagPlayer then
+                        notify("[AUTO-ANTILAG] LAG DETECTED", lagPlayer.Name .. " (@" .. lagPlayer.DisplayName .. ")", 5)
+                    end
+                end
+                intervalStart = tick()
+                detectorState.GrabBeamCount = 0
+
+                for _, targetPlayer in ipairs(Players:GetPlayers()) do
+                    if targetPlayer ~= LocalPlayer then
+                        local character = targetPlayer.Character
+                        local root = character and character:FindFirstChild("HumanoidRootPart")
+                        local humanoid = character and character:FindFirstChild("Humanoid")
+                        if root and root.Massless and humanoid and not humanoid.Sit then
+                            root.Massless = false
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    Workspace.DescendantAdded:Connect(function(obj)
+        if obj.Name == "NinjaKunai" or obj.Name == "NinjaShuriken" then
+            local folderName = obj.Parent and obj.Parent.Name:gsub("SpawnedInToys$", "")
+            local owner = folderName and Players:FindFirstChild(folderName)
+            if owner and owner ~= LocalPlayer and owner ~= detectorState.LastKunaiSource then
+                detectorState.LastKunaiSource = owner
+                notify("ANTIKICK NOTIFY", "[Script]: " .. owner.Name .. " (@" .. owner.DisplayName .. ")", 5)
+                task.delay(5, function()
+                    if detectorState.LastKunaiSource == owner then
+                        detectorState.LastKunaiSource = nil
+                    end
+                end)
+            end
+        elseif obj.Name == "GrabBeam" then
+            detectorState.GrabBeamCount += 1
+            detectorState.LastLagSource = obj.Parent and obj.Parent.Parent and obj.Parent.Parent.Parent
+        elseif obj.Name == "PaintPlayerPart" and detectorState.AntiPaint then
+            DebrisService:AddItem(obj, 0)
+        elseif obj.Name == "CreatureBlobman" and detectorState.AntiBlobman then
+            task.spawn(function()
+                local leftDetector = obj:FindFirstChild("LeftDetector") or obj:WaitForChild("LeftDetector", 5)
+                local rightDetector = obj:FindFirstChild("RightDetector") or obj:WaitForChild("RightDetector", 5)
+                if leftDetector then
+                    local leftWeld = leftDetector:FindFirstChild("LeftWeld")
+                    local leftAlign = leftDetector:FindFirstChild("LeftAlignOrientation")
+                    if leftWeld then leftWeld.Enabled = false end
+                    if leftAlign then
+                        leftAlign.Enabled = false
+                        leftAlign.RigidityEnabled = false
+                    end
+                end
+                if rightDetector then
+                    local rightWeld = rightDetector:FindFirstChild("RightWeld")
+                    local rightAlign = rightDetector:FindFirstChild("RightAlignOrientation")
+                    if rightWeld then rightWeld.Enabled = false end
+                    if rightAlign then
+                        rightAlign.Enabled = false
+                        rightAlign.RigidityEnabled = false
+                    end
+                end
+            end)
+        end
+    end)
+end
+
     -- Third Person
     do
         plr = game.Players.LocalPlayer
