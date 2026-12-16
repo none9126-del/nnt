@@ -535,12 +535,12 @@ function GetToggleState(flag) return ToggleStates[flag] or false end
 local Options = Library.Items or Library.Flags or {}
 local Toggles = Library.Flags or Library.Items or {}
 local Window = Library:CreateWindow({
-	Title = "XOCU",
+	Title = "Aize",
     Theme = {
         Font = "SciFi",
         ImageTransparency = 5,
         BGTransparency = 100,
-        BackgroundID = "131726780467000",
+        BackgroundID = "88208750026195",
         Main = Color3.fromRGB(8, 10, 15),
         Second = Color3.fromRGB(1, 7, 32),
         ElementAccent = Color3.fromRGB(69, 28, 28),
@@ -556,8 +556,46 @@ local Window = Library:CreateWindow({
 	AutoSave = true,
 	ConfigFolder = "XOCU_Config",
     UiScale = 1.0,
-    CustomIcon = "82269833034303"
+    CustomIcon = "130680839848108"
 })
+
+-- Aize branding: change the X close glyph to A without changing the UI layout.
+task.spawn(function()
+    local Players = game:GetService("Players")
+    local CoreGui = game:GetService("CoreGui")
+    local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+    local function updateAizeCloseGlyph(root)
+        for _, screen in ipairs(root:GetChildren()) do
+            if screen:IsA("ScreenGui") then
+                local hasAizeTitle = false
+                for _, item in ipairs(screen:GetDescendants()) do
+                    if (item:IsA("TextLabel") or item:IsA("TextButton")) and
+                        string.find(string.lower(item.Text), "aize", 1, true) then
+                        hasAizeTitle = true
+                        break
+                    end
+                end
+
+                if hasAizeTitle then
+                    for _, item in ipairs(screen:GetDescendants()) do
+                        if (item:IsA("TextLabel") or item:IsA("TextButton")) and
+                            item.Text == "X" then
+                            item.Text = "A"
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for _ = 1, 20 do
+        updateAizeCloseGlyph(CoreGui)
+        updateAizeCloseGlyph(playerGui)
+        task.wait(0.5)
+    end
+end)
+
 local Tabs = {
     Main = Window:CreateTab("Main", true, "6023426915"),
 	Defense = Window:CreateTab("Defense", true, "96097489556461"),
