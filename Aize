@@ -8887,6 +8887,68 @@ end
 })
 
 
+    -- 1) Kick Notify: detect known BlackHole/Kick objects and estimate nearest player.
+    local kickNotifyConnection = nil
+    local kickObjectNames = {
+        ["blackholekick"] = true,
+        ["blackholekicktweens(old)"] = true,
+        ["blackholekicktweens"] = true,
+        ["jhole"] = true,
+        ["blackhole"] = true,
+        ["black_hole"] = true,
+        ["voidhole"] = true,
+        ["singularity"] = true,
+    }
+
+    local function getClosestPlayerNotify(pos)
+        if not pos then return nil end
+        local closestPlayer, minDistance = nil, math.huge
+        for _, targetPlayer in ipairs(Players:GetPlayers()) do
+            local character = targetPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if root then
+                local distance = (root.Position - pos).Magnitude
+                if distance < minDistance then
+                    minDistance = distance
+                    closestPlayer = targetPlayer
+                end
+            end
+        end
+        return closestPlayer
+    end
+
+    VisualR:CreateToggle({
+        Name = "Kick Notify",
+        Flag = "XOCUKickNotify",
+        Default = false,
+        Callback = function(enabled)
+            if kickNotifyConnection then
+                kickNotifyConnection:Disconnect()
+                kickNotifyConnection = nil
+            end
+            if enabled then
+                kickNotifyConnection = Workspace.ChildAdded:Connect(function(obj)
+                    if not obj.Name or not kickObjectNames[obj.Name:lower()] then return end
+                    task.wait(0.1)
+                    local pos
+                    if obj:IsA("BasePart") then
+                        pos = obj.Position
+                    else
+                        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+                        if part then pos = part.Position end
+                    end
+                    local closestPlayer = getClosestPlayerNotify(pos)
+                    if closestPlayer then
+                        notify("KICK DETECTED", "Player: " .. closestPlayer.Name .. " (" .. closestPlayer.DisplayName .. ")", 5)
+                    end
+                end)
+                notify("Notify", "Kick Notify enabled", 2)
+            else
+                notify("Notify", "Kick Notify disabled", 2)
+            end
+        end,
+    })
+
 -- Removed orphaned background maintenance left behind by the old AntiLag detector.
 
     -- Third Person
