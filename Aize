@@ -8952,24 +8952,12 @@ do
         end,
     })
 
-    -- 3-5) Auto AntiLag Notify, Anti Paint, and Anti Blobman detectors.
+    -- Anti Paint and Anti Blobman detectors (Auto AntiLag Notify removed).
     local detectorState = {
-        AutoAntiLag = true,
         AntiPaint = false,
         AntiBlobman = false,
-        LastLagSource = nil,
-        GrabBeamCount = 0,
         LastKunaiSource = nil,
     }
-
-    VisualR:CreateToggle({
-        Name = "Grab Spam Detector",
-        Flag = "XOCUAutoAntiLagNotify",
-        Default = false,
-        Callback = function(value)
-            detectorState.AutoAntiLag = value
-        end,
-    })
 
     VisualR:CreateToggle({
         Name = "Anti Paint (Auto Destroy)",
@@ -8989,27 +8977,16 @@ do
         end,
     })
 
+    -- Preserve the existing periodic Massless correction; remove Auto AntiLag detection.
     task.spawn(function()
-        local intervalStart = tick()
-        while task.wait(0.025) do
-            if tick() - intervalStart >= 0.1 then
-                if detectorState.GrabBeamCount >= 40 and detectorState.AutoAntiLag then
-                    local lagPlayer = detectorState.LastLagSource and Players:GetPlayerFromCharacter(detectorState.LastLagSource)
-                    if lagPlayer then
-                        notify("[AUTO-ANTILAG] LAG DETECTED", lagPlayer.Name .. " (@" .. lagPlayer.DisplayName .. ")", 5)
-                    end
-                end
-                intervalStart = tick()
-                detectorState.GrabBeamCount = 0
-
-                for _, targetPlayer in ipairs(Players:GetPlayers()) do
-                    if targetPlayer ~= LocalPlayer then
-                        local character = targetPlayer.Character
-                        local root = character and character:FindFirstChild("HumanoidRootPart")
-                        local humanoid = character and character:FindFirstChild("Humanoid")
-                        if root and root.Massless and humanoid and not humanoid.Sit then
-                            root.Massless = false
-                        end
+        while task.wait(0.1) do
+            for _, targetPlayer in ipairs(Players:GetPlayers()) do
+                if targetPlayer ~= LocalPlayer then
+                    local character = targetPlayer.Character
+                    local root = character and character:FindFirstChild("HumanoidRootPart")
+                    local humanoid = character and character:FindFirstChild("Humanoid")
+                    if root and root.Massless and humanoid and not humanoid.Sit then
+                        root.Massless = false
                     end
                 end
             end
@@ -9029,9 +9006,6 @@ do
                     end
                 end)
             end
-        elseif obj.Name == "GrabBeam" then
-            detectorState.GrabBeamCount += 1
-            detectorState.LastLagSource = obj.Parent and obj.Parent.Parent and obj.Parent.Parent.Parent
         elseif obj.Name == "PaintPlayerPart" and detectorState.AntiPaint then
             DebrisService:AddItem(obj, 0)
         elseif obj.Name == "CreatureBlobman" and detectorState.AntiBlobman then
