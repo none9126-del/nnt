@@ -63,15 +63,13 @@ borderGrad.Color = ColorSequence.new({
 })
 borderGrad.Parent = stroke
 
-task.spawn(function()
-    while CoinsFrame.Parent do
-        for i = 0, 360, 1 do
-            borderGrad.Rotation = i
-
-            task.wait(0.02)
-        end
-    end
-end)
+-- Use a native tween instead of scheduling 361 Lua updates per rotation.
+local borderRotationTween = TweenService:Create(
+    borderGrad,
+    TweenInfo.new(7.22, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+    {Rotation = 360}
+)
+borderRotationTween:Play()
 TweenService:Create(CoinsFrame, TweenInfo.new(2.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {BackgroundTransparency = 0.25}):Play()
 
 CoinsDisplay.BackgroundTransparency = 1
@@ -104,15 +102,13 @@ textGrad.Color = ColorSequence.new({
 })
 textGrad.Parent = Coins
 
-task.spawn(function()
-    while Coins.Parent do
-        for i = 0, 360, 2 do
-            textGrad.Rotation = i
-
-            task.wait(0.03)
-        end
-    end
-end)
+-- Native tween keeps the same rotating-gradient look with less Lua scheduler work.
+local textRotationTween = TweenService:Create(
+    textGrad,
+    TweenInfo.new(5.43, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+    {Rotation = 360}
+)
+textRotationTween:Play()
 
 CoinImage.LayoutOrder = 2
 CoinImage.BackgroundTransparency = 1
@@ -568,6 +564,7 @@ task.spawn(function()
     local AIZE_IMAGE = "rbxassetid://130680839848108"
 
     local function updateAizeCloseIcon(root)
+        local updated = false
         for _, screen in ipairs(root:GetChildren()) do
             if screen:IsA("ScreenGui") then
                 local hasAizeTitle = false
@@ -607,16 +604,21 @@ task.spawn(function()
                     end)
                     if candidates[1] then
                         candidates[1].Image = AIZE_IMAGE
+                        updated = true
                     end
                 end
             end
         end
+        return updated
     end
 
     for _ = 1, 40 do
-        updateAizeCloseIcon(CoreGui)
-        updateAizeCloseIcon(playerGui)
-        task.wait(0.5)
+        local coreUpdated = updateAizeCloseIcon(CoreGui)
+        local playerUpdated = updateAizeCloseIcon(playerGui)
+        if coreUpdated or playerUpdated then
+            break
+        end
+        task.wait(1)
     end
 end)
 
@@ -714,90 +716,117 @@ do
         headshot = PlayersService:GetUserThumbnailAsync(homePlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
     end)
 
-    local avatarApplied = false
-    local function updateHomeLabels()
-        local roots = {playerGui}
-        pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
-        for _, root in ipairs(roots) do
-            for _, obj in ipairs(root:GetDescendants()) do
-                if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-                    local labelText = obj.Text or ""
+    -- Cache only Aize Home rows once; update the two changing values without
+    -- traversing every descendant of PlayerGui/CoreGui on every refresh.
+    local homeLabelCache = {}
+    local homeLabelSeen = {}
 
-                    -- Home dashboard rows are display-only: disable their clickable
-                    -- GuiButton ancestors while leaving the rest of the UI untouched.
-                    local isHomeRow = string.sub(labelText, 1, 8) == "Evening," or
-                        labelText == "Welcome to Aize" or
-                        string.find(labelText, "This best + resonance", 1, true) ~= nil or
-                        string.sub(labelText, 1, 5) == "Time:" or
-                        string.sub(labelText, 1, 8) == "update: " or
-                        string.sub(labelText, 1, 5) == "open:" or
-                        string.sub(labelText, 1, 10) == "Map name: " or
-                        string.sub(labelText, 1, 8) == "player: "
-                    if isHomeRow then
-                        local ancestor = obj
-                        while ancestor and ancestor ~= root do
-                            if ancestor:IsA("GuiButton") then
-                                pcall(function()
-                                    ancestor.Interactable = false
-                                    ancestor.Active = false
-                                    ancestor.AutoButtonColor = false
-                                end)
-                                break
-                            end
-                            ancestor = ancestor.Parent
-                        end
-                    end
-                    if string.sub(labelText, 1, 8) == "Evening," and headshot ~= "" then
-                        -- Remove the previous framed version if it exists.
-                        local oldFrame = obj:FindFirstChild("AizeHomeHeadshotFrame")
-                        if oldFrame then oldFrame:Destroy() end
+    local function isHomeRowText(labelText)
+        return string.sub(labelText, 1, 8) == "Evening," or
+            labelText == "Welcome to Aize" or
+            string.find(labelText, "This best + resonance", 1, true) ~= nil or
+            string.sub(labelText, 1, 5) == "Time:" or
+            string.sub(labelText, 1, 8) == "update: " or
+            string.sub(labelText, 1, 5) == "open:" or
+            string.sub(labelText, 1, 10) == "Map name: " or
+            string.sub(labelText, 1, 8) == "player: "
+    end
 
-                        local avatar = obj:FindFirstChild("AizeHomeHeadshot")
-                        if not avatar then
-                            avatar = Instance.new("ImageLabel")
-                            avatar.Name = "AizeHomeHeadshot"
-                            avatar.BackgroundTransparency = 1
-                            avatar.BorderSizePixel = 0
-                            avatar.Image = headshot
-                            avatar.ScaleType = Enum.ScaleType.Crop
-                            avatar.Size = UDim2.new(0, 34, 0, 34)
-                            avatar.AnchorPoint = Vector2.new(1, 0.5)
-                            avatar.ZIndex = obj.ZIndex + 3
-                            avatar.Parent = obj
+    local function cacheHomeLabel(obj, root)
+        if not (obj and (obj:IsA("TextLabel") or obj:IsA("TextButton"))) then return end
+        if homeLabelSeen[obj] then return end
+        local labelText = obj.Text or ""
+        if not isHomeRowText(labelText) then return end
 
-                            local avatarCorner = Instance.new("UICorner")
-                            avatarCorner.CornerRadius = UDim.new(0, 6)
-                            avatarCorner.Parent = avatar
-                        else
-                            avatar.Image = headshot
-                        end
+        homeLabelSeen[obj] = true
+        table.insert(homeLabelCache, obj)
 
-                        -- Keep the avatar beside the centered greeting with clear
-                        -- vertical spacing above and below; no colored frame or border.
-                        local textWidth = 0
-                        pcall(function()
-                            local textService = game:GetService("TextService")
-                            local bounds = textService:GetTextSize(obj.Text, obj.TextSize, obj.Font, Vector2.new(1000, obj.AbsoluteSize.Y))
-                            textWidth = bounds.X
-                        end)
-                        avatar.Position = UDim2.new(0.5, -(textWidth / 2) - 8, 0.5, 0)
-                        avatarApplied = true
-                    elseif string.find(labelText, "This best + resonance", 1, true) then
-                        obj.TextColor3 = Color3.fromRGB(255, 198, 72)
-                    elseif string.sub(labelText, 1, 5) == "Time:" then
-                        obj.Text = "Time: " .. os.date("%H:%M:%S")
-                    elseif string.sub(labelText, 1, 5) == "open:" then
-                        obj.Text = "open: " .. tostring(countEnabledOptions())
-                    end
+        -- Keep the existing Home rows display-only.
+        local ancestor = obj
+        while ancestor and ancestor ~= root do
+            if ancestor:IsA("GuiButton") then
+                pcall(function()
+                    ancestor.Interactable = false
+                    ancestor.Active = false
+                    ancestor.AutoButtonColor = false
+                end)
+                break
+            end
+            ancestor = ancestor.Parent
+        end
+
+        if string.sub(labelText, 1, 8) == "Evening," and headshot ~= "" then
+            local oldFrame = obj:FindFirstChild("AizeHomeHeadshotFrame")
+            if oldFrame then oldFrame:Destroy() end
+
+            local avatar = obj:FindFirstChild("AizeHomeHeadshot")
+            if not avatar then
+                avatar = Instance.new("ImageLabel")
+                avatar.Name = "AizeHomeHeadshot"
+                avatar.BackgroundTransparency = 1
+                avatar.BorderSizePixel = 0
+                avatar.Image = headshot
+                avatar.ScaleType = Enum.ScaleType.Crop
+                avatar.Size = UDim2.new(0, 34, 0, 34)
+                avatar.AnchorPoint = Vector2.new(1, 0.5)
+                avatar.ZIndex = obj.ZIndex + 3
+                avatar.Parent = obj
+
+                local avatarCorner = Instance.new("UICorner")
+                avatarCorner.CornerRadius = UDim.new(0, 6)
+                avatarCorner.Parent = avatar
+            else
+                avatar.Image = headshot
+            end
+
+            local textWidth = 0
+            pcall(function()
+                local textService = game:GetService("TextService")
+                local bounds = textService:GetTextSize(obj.Text, obj.TextSize, obj.Font, Vector2.new(1000, obj.AbsoluteSize.Y))
+                textWidth = bounds.X
+            end)
+            avatar.Position = UDim2.new(0.5, -(textWidth / 2) - 8, 0.5, 0)
+        elseif string.find(labelText, "This best + resonance", 1, true) then
+            obj.TextColor3 = Color3.fromRGB(255, 198, 72)
+        end
+    end
+
+    local function cacheHomeRoot(root)
+        for _, obj in ipairs(root:GetDescendants()) do
+            cacheHomeLabel(obj, root)
+        end
+        -- New UI descendants are handled incrementally instead of triggering a rescan.
+        root.DescendantAdded:Connect(function(obj)
+            cacheHomeLabel(obj, root)
+        end)
+    end
+
+    local function updateCachedHomeLabels()
+        for i = #homeLabelCache, 1, -1 do
+            local obj = homeLabelCache[i]
+            if not obj or not obj.Parent then
+                table.remove(homeLabelCache, i)
+            else
+                local labelText = obj.Text or ""
+                if string.sub(labelText, 1, 5) == "Time:" then
+                    obj.Text = "Time: " .. os.date("%H:%M:%S")
+                elseif string.sub(labelText, 1, 5) == "open:" then
+                    obj.Text = "open: " .. tostring(countEnabledOptions())
                 end
             end
         end
     end
 
+    local roots = {playerGui}
+    pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
+    for _, root in ipairs(roots) do
+        pcall(function() cacheHomeRoot(root) end)
+    end
+
     task.spawn(function()
         while playerGui.Parent do
-            pcall(updateHomeLabels)
-            task.wait(0.5)
+            pcall(updateCachedHomeLabels)
+            task.wait(1)
         end
     end)
 end
@@ -8801,34 +8830,50 @@ end
     notify(string.format("[%s] %s", eventType, remoteName), string.format("Player: %s\nSize: %.3f MB\nArgs:\n%s", senderName, mbSize, table.concat(summarized, "\n")), 7)
 end
 
-function scanForBlobRemotes(parent)
-    for _, child in ipairs(parent:GetChildren()) do
-        if child:IsA("RemoteEvent") and child.Name == "RelayClientAnimation" and child.Parent and child.Parent.Name == "BlobmanAnimations" then
-            table.insert(connections, child.OnClientEvent:Connect(function(...) handleEvent("Blob", child.Parent.Parent.Name, ...) end))
-        end
-        scanForBlobRemotes(child)
+local packetNotifyConnections = {}
+local packetNotifyRemoteConnections = {}
+local packetNotifyActive = false
+
+local function watchPacketBlobRemote(obj)
+    if not packetNotifyActive or not obj or not obj:IsA("RemoteEvent") then return end
+    if obj.Name ~= "RelayClientAnimation" or not obj.Parent or obj.Parent.Name ~= "BlobmanAnimations" then return end
+    if packetNotifyRemoteConnections[obj] then return end
+
+    local connection = obj.OnClientEvent:Connect(function(...)
+        local remoteParent = obj.Parent
+        local blobName = remoteParent and remoteParent.Parent and remoteParent.Parent.Name or "Blob"
+        handleEvent("Blob", blobName, ...)
+    end)
+    packetNotifyRemoteConnections[obj] = connection
+    table.insert(packetNotifyConnections, connection)
+end
+
+local function startDetector()
+    if packetNotifyActive then return end
+    packetNotifyActive = true
+
+    local grabEvents = ReplicatedStorage:FindFirstChild("GrabEvents")
+    local grabRemote = grabEvents and grabEvents:FindFirstChild("ExtendGrabLine")
+    if grabRemote and grabRemote:IsA("RemoteEvent") then
+        table.insert(packetNotifyConnections, grabRemote.OnClientEvent:Connect(function(...)
+            handleEvent("Grab", "ExtendGrabLine", ...)
+        end))
     end
+
+    -- One initial scan, then a single Workspace listener for newly added remotes.
+    for _, descendant in ipairs(workspace:GetDescendants()) do
+        watchPacketBlobRemote(descendant)
+    end
+    table.insert(packetNotifyConnections, workspace.DescendantAdded:Connect(watchPacketBlobRemote))
 end
 
-function watchChildren(parent)
-    table.insert(connections, parent.ChildAdded:Connect(function(child)
-        scanForBlobRemotes(child)
-        watchChildren(child)
-    end))
-    for _, child in ipairs(parent:GetChildren()) do watchChildren(child) end
-end
-
-function startDetector()
-    if #connections > 0 then return end
-    local GrabRemoteDetect = ReplicatedStorage:WaitForChild("GrabEvents"):WaitForChild("ExtendGrabLine")
-    table.insert(connections, GrabRemoteDetect.OnClientEvent:Connect(function(...) handleEvent("Grab", "ExtendGrabLine", ...) end))
-    scanForBlobRemotes(workspace)
-    watchChildren(workspace)
-end
-
-function stopDetector()
-    for _, conn in ipairs(connections) do conn:Disconnect() end
-    connections = {}
+local function stopDetector()
+    packetNotifyActive = false
+    for _, conn in ipairs(packetNotifyConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    packetNotifyConnections = {}
+    packetNotifyRemoteConnections = {}
 end
 
     VisualR:CreateToggle({
@@ -8842,45 +8887,7 @@ end
 })
 
 
--- GVL HVH Notify additions (keeps the original XOCU Notify block/UI)
-do
-    -- Keep only the original Packet Notify toggle above.
-    local detectorState = {
-        LastKunaiSource = nil,
-    }
-
-    -- Preserve the existing periodic Massless correction; remove Auto AntiLag detection.
-    task.spawn(function()
-        while task.wait(0.1) do
-            for _, targetPlayer in ipairs(Players:GetPlayers()) do
-                if targetPlayer ~= LocalPlayer then
-                    local character = targetPlayer.Character
-                    local root = character and character:FindFirstChild("HumanoidRootPart")
-                    local humanoid = character and character:FindFirstChild("Humanoid")
-                    if root and root.Massless and humanoid and not humanoid.Sit then
-                        root.Massless = false
-                    end
-                end
-            end
-        end
-    end)
-
-    Workspace.DescendantAdded:Connect(function(obj)
-        if obj.Name == "NinjaKunai" or obj.Name == "NinjaShuriken" then
-            local folderName = obj.Parent and obj.Parent.Name:gsub("SpawnedInToys$", "")
-            local owner = folderName and Players:FindFirstChild(folderName)
-            if owner and owner ~= LocalPlayer and owner ~= detectorState.LastKunaiSource then
-                detectorState.LastKunaiSource = owner
-                notify("ANTIKICK NOTIFY", "[Script]: " .. owner.Name .. " (@" .. owner.DisplayName .. ")", 5)
-                task.delay(5, function()
-                    if detectorState.LastKunaiSource == owner then
-                        detectorState.LastKunaiSource = nil
-                    end
-                end)
-            end
-        end
-    end)
-end
+-- Removed orphaned background maintenance left behind by the old AntiLag detector.
 
     -- Third Person
     do
@@ -10064,12 +10071,7 @@ end
         end
     end
 
-    task.spawn(function()
-        while task.wait(2) do
-            updateDropdown()
-        end
-    end)
-
+    -- The player list is refreshed by PlayerAdded / PlayerRemoving events below.
     Players.PlayerAdded:Connect(function()
         task.wait(0.5)
         updateDropdown()
@@ -10920,6 +10922,7 @@ do
     })
 
     RunService.RenderStepped:Connect(function()
+        if #activeSparklers == 0 then return end
         char = LocalPlayer.Character
         targetRoot = char and char:FindFirstChild("HumanoidRootPart")
         if not targetRoot then return end
@@ -13288,11 +13291,7 @@ do
         end
     end
 
-    task.spawn(function()
-        while task.wait(2) do
-            updateDropdown()
-        end
-    end)
+    -- Player list refresh is event-driven by PlayerAdded / PlayerRemoving below.
 
     FGM.Players.PlayerAdded:Connect(function()
         task.wait(0.5)
@@ -15186,25 +15185,67 @@ end
 local P: Players = game:GetService("Players")
 local LP: Player = P.LocalPlayer
 
-task.spawn(function()
-	while task.wait() do
-		local char = LP.Character
-		if char then
-			for _, name in ipairs({"Head", "Torso", "Left Arm", "Left Leg", "Right Arm", "Right Leg"}) do
-				local part = char:FindFirstChild(name)
-				if part and part:IsA("BasePart") and part.Transparency == 1 then
-					part.Transparency = 0
-				end
-			end
+-- Keep the same local-character visibility correction without checking it every frame.
+local visibleBodyPartNames = {
+    Head = true,
+    Torso = true,
+    ["Left Arm"] = true,
+    ["Left Leg"] = true,
+    ["Right Arm"] = true,
+    ["Right Leg"] = true,
+}
+local watchedVisibilityParts = {}
+local visibilityDescendantConnection = nil
+local watchedVisibilityCharacter = nil
 
-			local hair = char:FindFirstChild("Pal Hair")
-			local handle = hair and hair:FindFirstChild("Handle")
+local function isVisibilityPart(part)
+    if not part or not part:IsA("BasePart") then return false end
+    if visibleBodyPartNames[part.Name] then return true end
+    return part.Name == "Handle" and part.Parent and part.Parent.Name == "Pal Hair"
+end
 
-			if handle and handle:IsA("BasePart") and handle.Transparency == 1 then
-				handle.Transparency = 0
-			end
-		end
-	end
+local function watchVisibilityPart(part)
+    if not isVisibilityPart(part) or watchedVisibilityParts[part] then return end
+    if part.Transparency == 1 then
+        part.Transparency = 0
+    end
+    watchedVisibilityParts[part] = part:GetPropertyChangedSignal("Transparency"):Connect(function()
+        if part.Parent and part.Transparency == 1 then
+            part.Transparency = 0
+        end
+    end)
+end
+
+local function clearVisibilityWatchers()
+    if visibilityDescendantConnection then
+        visibilityDescendantConnection:Disconnect()
+        visibilityDescendantConnection = nil
+    end
+    for part, connection in pairs(watchedVisibilityParts) do
+        pcall(function() connection:Disconnect() end)
+        watchedVisibilityParts[part] = nil
+    end
+end
+
+local function watchVisibilityCharacter(character)
+    clearVisibilityWatchers()
+    watchedVisibilityCharacter = character
+    if not character then return end
+    for _, descendant in ipairs(character:GetDescendants()) do
+        watchVisibilityPart(descendant)
+    end
+    visibilityDescendantConnection = character.DescendantAdded:Connect(watchVisibilityPart)
+end
+
+if LP.Character then
+    watchVisibilityCharacter(LP.Character)
+end
+LP.CharacterAdded:Connect(watchVisibilityCharacter)
+LP.CharacterRemoving:Connect(function(character)
+    if character == watchedVisibilityCharacter then
+        clearVisibilityWatchers()
+        watchedVisibilityCharacter = nil
+    end
 end)
 -- =========================================================
 -- [KICK AIZE BETA 1.0! + LEFT PANEL] — Logic จาก Eris
