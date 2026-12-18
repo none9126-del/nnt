@@ -8949,6 +8949,100 @@ end
         end,
     })
 
+    -- Packet V2 notify: one event connection, created only while enabled.
+    local packetV2Enabled = false
+    local packetV2Connection = nil
+    local packetV2Cooldown = false
+
+    local function startPacketV2Notify()
+        if packetV2Connection then
+            packetV2Connection:Disconnect()
+            packetV2Connection = nil
+        end
+        local grabEvents = ReplicatedStorage:FindFirstChild("GrabEvents")
+        local extendGrabLine = grabEvents and grabEvents:FindFirstChild("ExtendGrabLine")
+        if not extendGrabLine or not extendGrabLine:IsA("RemoteEvent") then
+            notify("Packet V2", "ExtendGrabLine event not found", 3)
+            return
+        end
+        packetV2Connection = extendGrabLine.OnClientEvent:Connect(function(source, data)
+            if not packetV2Enabled or typeof(data) ~= "string" or packetV2Cooldown then return end
+            local stringLength = #data
+            if stringLength > 300 then
+                packetV2Cooldown = true
+                local approxMB = stringLength / (1024 * 1024)
+                notify("PACKET V2 BEST DETECTED", "Source: " .. tostring(source) .. "\nSize: " .. string.format("%.3f", approxMB) .. " MB", 5)
+                task.delay(5, function() packetV2Cooldown = false end)
+            end
+        end)
+    end
+
+    VisualR:CreateToggle({
+        Name = "Packet V2 best notify",
+        Flag = "XOCUPacketV2Notify",
+        Default = false,
+        Callback = function(enabled)
+            packetV2Enabled = enabled
+            if enabled then
+                startPacketV2Notify()
+                notify("Notify", "Packet V2 best notify enabled", 2)
+            else
+                if packetV2Connection then
+                    packetV2Connection:Disconnect()
+                    packetV2Connection = nil
+                end
+                packetV2Cooldown = false
+                notify("Notify", "Packet V2 best notify disabled", 2)
+            end
+        end,
+    })
+
+    -- Paint/Blobman alerts are notification-only. No game objects or welds are modified.
+    local antiPaintNotifyEnabled = false
+    local antiBlobmanNotifyEnabled = false
+    local defenseNotifyConnection = nil
+    local paintNotifyCooldown = false
+    local blobmanNotifyCooldown = false
+
+    local function updateDefenseNotifyListener()
+        if defenseNotifyConnection then
+            defenseNotifyConnection:Disconnect()
+            defenseNotifyConnection = nil
+        end
+        if not antiPaintNotifyEnabled and not antiBlobmanNotifyEnabled then return end
+        defenseNotifyConnection = Workspace.DescendantAdded:Connect(function(obj)
+            if antiPaintNotifyEnabled and obj.Name == "PaintPlayerPart" and not paintNotifyCooldown then
+                paintNotifyCooldown = true
+                notify("ANTI PAINT", "Paint object detected", 4)
+                task.delay(4, function() paintNotifyCooldown = false end)
+            elseif antiBlobmanNotifyEnabled and obj.Name == "CreatureBlobman" and not blobmanNotifyCooldown then
+                blobmanNotifyCooldown = true
+                notify("ANTI BLOBMAN", "Blobman detected", 4)
+                task.delay(4, function() blobmanNotifyCooldown = false end)
+            end
+        end)
+    end
+
+    VisualR:CreateToggle({
+        Name = "Anti Paint Notify",
+        Flag = "XOCUAntiPaint",
+        Default = false,
+        Callback = function(value)
+            antiPaintNotifyEnabled = value
+            updateDefenseNotifyListener()
+        end,
+    })
+
+    VisualR:CreateToggle({
+        Name = "Anti Blobman Notify",
+        Flag = "XOCUAntiBlobman",
+        Default = false,
+        Callback = function(value)
+            antiBlobmanNotifyEnabled = value
+            updateDefenseNotifyListener()
+        end,
+    })
+
 -- Removed orphaned background maintenance left behind by the old AntiLag detector.
 
     -- Third Person
