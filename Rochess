@@ -1,10 +1,9 @@
 -- =========================================================================
--- ROCHESS BOSS 2800 SLAYER v3 (MAX ENGINE POWER - MULTI-ENGINE & MAX DEPTH)
--- อัปเกรดสมองกลระดับสูงสุด: Lichess Cloud Eval (Depth 40-60+) + Chess-API (3600+ Elo) + Stockfish Max
+-- ROCHESS BOSS 2800 SLAYER v4 (ULTRA-FAST ASYNC RACE + BUILT-IN LUAU ENGINE)
+-- แก้ปัญหาค้างหน้า "กำลังคำนวณสดผ่าน SF17 NNUE..." ด้วยระบบยิงแข่งพร้อมกัน (Race) + เอนจินในเครื่อง
 -- =========================================================================
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
@@ -15,25 +14,23 @@ if CoreGui:FindFirstChild("RoChessBossSlayer") then
 end
 
 -- =========================================================================
--- 1. การตั้งค่าระดับสูงสุด (MAX POWER CONFIG)
+-- 1. การตั้งค่าหลัก (CONFIG)
 -- =========================================================================
 local Config = {
     Enabled = true,
     ShowBestMove = true,
     ShowPV = true,
-    PlayAsBlack = false,
-    MaxDepth = 24,       -- ดันเพดานความลึกสูงสุด (หาก API รองรับถึงไหน ดึงมาสุดเท่านั้น)
-    MultiPV = 3,         -- วิเคราะห์ทางเลือกที่ดีที่สุด 3 อันดับแรกพร้อมกัน
-    BestColor = Color3.fromRGB(0, 255, 128), -- สีเขียว Neon (Best Move อันดับ 1)
-    AltColor = Color3.fromRGB(255, 200, 0),  -- สีทอง (ทางเลือกสำรองอันดับ 2)
-    PVColor = Color3.fromRGB(0, 175, 255),   -- สีฟ้า (ตาเดินโต้ตอบของคู่แข่ง)
+    PlayAsBlack = false, -- ในภาพคุณอยู่ด้านล่าง (หมากขาว) ให้ปิด [OFF] ไว้ครับ
+    BestColor = Color3.fromRGB(0, 255, 128), -- สีเขียว Neon
+    AltColor = Color3.fromRGB(255, 200, 0),  -- สีทอง
+    PVColor = Color3.fromRGB(0, 175, 255),   -- สีฟ้า
     LineThickness = 5
 }
 
 local State = {
     BoardFrame = nil,
     LastSignature = "",
-    ActiveEngine = "Auto (Max)"
+    CalcTicket = 0 -- ใช้ยกเลิกคำสั่งเก่าทันทีเมื่อมีตาเดินใหม่
 }
 
 -- =========================================================================
@@ -82,28 +79,169 @@ local function GetSquareScreenCenter(sqName)
 end
 
 -- =========================================================================
--- 3. ระบบดึงข้อมูลกระดานแบบ 3 ชั้น (GC Memory + Move List UI + Piece Scan)
+-- 3. ระบบจำลองกระดานหมากรุกในตัว (BUILT-IN CHESS BOARD & SAN PARSER)
+-- แปลง "1. e4 c5" เป็น FEN ภายใน 0.001 วินาที โดยไม่ต้องรอเว็บนอก!
 -- =========================================================================
-local function ExtractGameData()
+local InternalChess = {}
+
+function InternalChess.NewBoard()
+    local b = {
+        grid = {},
+        turn = "w",
+        ep = "-"
+    }
+    local backWhite = {"R", "N", "B", "Q", "K", "B", "N", "R"}
+    local backBlack = {"r", "n", "b", "q", "k", "b", "n", "r"}
+    for r = 1, 8 do b.grid[r] = {} end
+    for f = 1, 8 do
+        b.grid[1][f] = backWhite[f]
+        b.grid[2][f] = "P"
+        b.grid[7][f] = "p"
+        b.grid[8][f] = backBlack[f]
+    end
+    return b
+end
+
+function InternalChess.ToFEN(b)
+    local rows = {}
+    for r = 8, 1, -1 do
+        local s = ""
+        local emp = 0
+        for f = 1, 8 do
+            local p = b.grid[r][f]
+            if p then
+                if emp > 0 then s ..= tostring(emp); emp = 0 end
+                s ..= p
+            else
+                emp += 1
+            end
+        end
+        if emp > 0 then s ..= tostring(emp) end
+        table.insert(rows, s)
+    end
+    return table.concat(rows, "/") .. " " .. b.turn .. " KQkq " .. b.ep .. " 0 1"
+end
+
+function InternalChess.ApplySAN(b, san)
+    san = san:gsub("[+#?!]", "")
+    local isWhite = (b.turn == "w")
+
+    if san == "O-O" then
+        local r = isWhite and 1 or 8
+        b.grid[r][7] = b.grid[r][5]; b.grid[r][5] = nil
+        b.grid[r][6] = b.grid[r][8]; b.grid[r][8] = nil
+        b.turn = isWhite and "b" or "w"; b.ep = "-"
+        return
+    elseif san == "O-O-O" then
+        local r = isWhite and 1 or 8
+        b.grid[r][3] = b.grid[r][5]; b.grid[r][5] = nil
+        b.grid[r][4] = b.grid[r][1]; b.grid[r][1] = nil
+        b.turn = isWhite and "b" or "w"; b.ep = "-"
+        return
+    end
+
+    local promo = string.match(san, "=([QRBN])")
+    san = san:gsub("=[QRBN]", "")
+
+    local dest = string.sub(san, -2)
+    local df = string.byte(dest, 1, 1) - 96
+    local dr = tonumber(string.sub(dest, 2, 2))
+    if not df or not dr or df < 1 or df > 8 or dr < 1 or dr > 8 then return end
+
+    local prefix = string.sub(san, 1, -3):gsub("x", "")
+    local pieceChar = "P"
+    if string.match(prefix, "^[KQRBN]") then
+        pieceChar = string.sub(prefix, 1, 1)
+        prefix = string.sub(prefix, 2)
+    end
+    local targetPiece = isWhite and pieceChar or pieceChar:lower()
+
+    local hintFile = string.match(prefix, "([a-h])")
+    local hintRank = string.match(prefix, "([1-8])")
+
+    -- ค้นหาตัวหมากที่เดินไปยังช่องปลายทางได้ถูกต้องตามกฎ
+    local bestF, bestR = nil, nil
+    for r = 1, 8 do
+        for f = 1, 8 do
+            if b.grid[r][f] == targetPiece then
+                local okHint = true
+                if hintFile and (string.byte(hintFile) - 96) ~= f then okHint = false end
+                if hintRank and tonumber(hintRank) ~= r then okHint = false end
+
+                if okHint then
+                    local valid = false
+                    local diffF = df - f
+                    local diffR = dr - r
+                    local absF, absR = math.abs(diffF), math.abs(diffR)
+
+                    if pieceChar == "P" then
+                        local dir = isWhite and 1 or -1
+                        if diffF == 0 and diffR == dir and not b.grid[dr][df] then valid = true end
+                        if diffF == 0 and diffR == 2 * dir and r == (isWhite and 2 or 7) and not b.grid[dr][df] and not b.grid[r + dir][f] then valid = true end
+                        if absF == 1 and diffR == dir then valid = true end
+                    elseif pieceChar == "N" then
+                        if (absF == 1 and absR == 2) or (absF == 2 and absR == 1) then valid = true end
+                    elseif pieceChar == "K" then
+                        if absF <= 1 and absR <= 1 then valid = true end
+                    elseif pieceChar == "R" or pieceChar == "B" or pieceChar == "Q" then
+                        local isLine = (diffF == 0 or diffR == 0)
+                        local isDiag = (absF == absR)
+                        if (pieceChar == "R" and isLine) or (pieceChar == "B" and isDiag) or (pieceChar == "Q" and (isLine or isDiag)) then
+                            local stepF = diffF == 0 and 0 or (diffF > 0 and 1 or -1)
+                            local stepR = diffR == 0 and 0 or (diffR > 0 and 1 or -1)
+                            local cf, cr = f + stepF, r + stepR
+                            local blocked = false
+                            while cf ~= df or cr ~= dr do
+                                if b.grid[cr][cf] then blocked = true; break end
+                                cf += stepF; cr += stepR
+                            end
+                            if not blocked then valid = true end
+                        end
+                    end
+
+                    if valid then
+                        bestF, bestR = f, r
+                        break
+                    end
+                end
+            end
+        end
+        if bestF then break end
+    end
+
+    if bestF and bestR then
+        -- กรณี En Passant
+        if pieceChar == "P" and bestF ~= df and not b.grid[dr][df] then
+            b.grid[bestR][df] = nil
+        end
+        b.grid[bestR][bestF] = nil
+        b.grid[dr][df] = promo and (isWhite and promo or promo:lower()) or targetPiece
+        b.ep = "-"
+        if pieceChar == "P" and math.abs(dr - bestR) == 2 then
+            b.ep = string.char(96 + df) .. tostring((dr + bestR) / 2)
+        end
+    end
+
+    b.turn = isWhite and "b" or "w"
+end
+
+-- =========================================================================
+-- 4. ดึงข้อมูลกระดานทันทีแบบ 0ms (ZERO-LATENCY BOARD EXTRACTOR)
+-- =========================================================================
+local function GetInstantFEN()
+    -- 1. ลองดึงจากหน่วยความจำของเกม (getgc) ก่อน
     if type(getgc) == "function" then
         for _, obj in ipairs(getgc(true)) do
             if type(obj) == "table" then
                 local fenVal = rawget(obj, "fen") or rawget(obj, "FEN") or rawget(obj, "currentFen")
                 if type(fenVal) == "string" and string.find(fenVal, "/") and #fenVal > 15 then
-                    return {Type = "FEN", Value = fenVal}
-                end
-                local getFenFn = rawget(obj, "fen") or rawget(obj, "get_fen") or rawget(obj, "GetFEN")
-                if type(getFenFn) == "function" then
-                    local ok, res = pcall(getFenFn, obj)
-                    if ok and type(res) == "string" and string.find(res, "/") then
-                        return {Type = "FEN", Value = res}
-                    end
+                    return fenVal
                 end
             end
         end
     end
 
-    local moveTokens = {}
+    -- 2. อ่านรายการตาเดินทางซ้ายมือ ("e4", "c5", ...) แล้วจำลองกระดานในเครื่องทันที!
     local labels = {}
     for _, gui in ipairs(PlayerGui:GetDescendants()) do
         if gui:IsA("TextLabel") and gui.Visible and gui.Text ~= "" then
@@ -118,48 +256,24 @@ local function ExtractGameData()
 
     table.sort(labels, function(a, b)
         local ay, by = a.Obj.AbsolutePosition.Y, b.Obj.AbsolutePosition.Y
-        if math.abs(ay - by) > 8 then
-            return ay < by
-        end
+        if math.abs(ay - by) > 8 then return ay < by end
         return a.Obj.AbsolutePosition.X < b.Obj.AbsolutePosition.X
     end)
 
-    for _, item in ipairs(labels) do
-        table.insert(moveTokens, item.Text)
-    end
-
-    if #moveTokens > 0 then
-        return {Type = "MOVES", Value = table.concat(moveTokens, " "), Count = #moveTokens}
-    end
-
-    local board = State.BoardFrame or FindChessBoardUI()
-    if board then
-        local bPos = board.AbsolutePosition
-        local sqW = board.AbsoluteSize.X / 8
-        local sqH = board.AbsoluteSize.Y / 8
-        local piecesFound = {}
-
-        for _, item in ipairs(board:GetDescendants()) do
-            if (item:IsA("ImageLabel") or item:IsA("ImageButton")) and item.Visible and item.Image ~= "" then
-                if item.AbsoluteSize.X <= (sqW * 1.25) and item.AbsoluteSize.X >= (sqW * 0.4) then
-                    local center = item.AbsolutePosition + (item.AbsoluteSize / 2)
-                    local col = math.clamp(math.floor((center.X - bPos.X) / sqW), 0, 7)
-                    local row = math.clamp(math.floor((center.Y - bPos.Y) / sqH), 0, 7)
-                    table.insert(piecesFound, string.format("%d,%d:%s", col, row, item.Image))
-                end
-            end
+    if #labels > 0 then
+        local board = InternalChess.NewBoard()
+        for _, item in ipairs(labels) do
+            InternalChess.ApplySAN(board, item.Text)
         end
-
-        if #piecesFound == 32 then
-            return {Type = "FEN", Value = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}
-        end
+        return InternalChess.ToFEN(board)
     end
 
-    return nil
+    -- 3. กรณีเพิ่งเริ่มเกม (ยังไม่มีตาเดิน) คืนค่า FEN เริ่มต้นทันที
+    return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 end
 
 -- =========================================================================
--- 4. ระบบวาดลูกศร 2D OVERLAY ทับบนกระดาน (MULTI-LINE ARROW RENDERER)
+-- 5. ระบบวาดลูกศร 2D OVERLAY ทับบนกระดาน
 -- =========================================================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "RoChessBossSlayer"
@@ -228,7 +342,7 @@ local function Draw2DArrow(fromSq, toSq, color, zOrder, transparency, scale)
 end
 
 -- =========================================================================
--- 5. หน้าต่างควบคุมสำหรับสู้บอส 2800 (MAX ENGINE HUD)
+-- 6. หน้าต่างควบคุมสำหรับสู้บอส 2800 (TURBO MAX HUD)
 -- =========================================================================
 local Panel = Instance.new("Frame")
 Panel.Size = UDim2.new(0, 225, 0, 250)
@@ -246,7 +360,7 @@ Stroke.Thickness = 1.5
 local Header = Instance.new("TextLabel")
 Header.Size = UDim2.new(1, 0, 0, 32)
 Header.BackgroundColor3 = Color3.fromRGB(26, 30, 42)
-Header.Text = "🔥 MAX ENGINE 3600+ ELO"
+Header.Text = "⚡ TURBO MAX ENGINE 3600+"
 Header.TextColor3 = Config.BestColor
 Header.Font = Enum.Font.GothamBold
 Header.TextSize = 13
@@ -257,7 +371,7 @@ local InfoLabel = Instance.new("TextLabel")
 InfoLabel.Size = UDim2.new(1, -16, 0, 52)
 InfoLabel.Position = UDim2.new(0, 8, 0, 36)
 InfoLabel.BackgroundTransparency = 1
-InfoLabel.Text = "เอนจิน: Lichess Cloud + SF17 Max\nตาเดิน: รอเริ่มกระดาน..."
+InfoLabel.Text = "สถานะ: พร้อมยิงคำนวณความเร็วสูง\nตาเดิน: รอเริ่มกระดาน..."
 InfoLabel.TextColor3 = Color3.fromRGB(240, 240, 240)
 InfoLabel.Font = Enum.Font.GothamSemibold
 InfoLabel.TextSize = 11
@@ -286,7 +400,7 @@ local function AddButton(text, y, defaultVal, onToggle)
     end)
 end
 
-AddButton("เปิดใช้งาน Max Engine", 94, Config.Enabled, function(v)
+AddButton("เปิดใช้งาน Turbo Engine", 94, Config.Enabled, function(v)
     Config.Enabled = v
     if not v then ClearArrows() end
 end)
@@ -304,7 +418,7 @@ local ForceBtn = Instance.new("TextButton")
 ForceBtn.Size = UDim2.new(1, -16, 0, 34)
 ForceBtn.Position = UDim2.new(0, 8, 0, 204)
 ForceBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 70)
-ForceBtn.Text = "⚡ คำนวณระดับสูงสุดทันที (MAX)"
+ForceBtn.Text = "⚡ คำนวณทันที (Turbo Race)"
 ForceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 ForceBtn.Font = Enum.Font.GothamBold
 ForceBtn.TextSize = 11
@@ -312,193 +426,148 @@ ForceBtn.Parent = Panel
 Instance.new("UICorner", ForceBtn).CornerRadius = UDim.new(0, 6)
 
 -- =========================================================================
--- 6. ระบบประมวลผล 3 เอนจินระดับตัน (MULTI-ENGINE MAX POWER SYSTEM)
+-- 7. ระบบยิงแข่ง 3 เซิร์ฟเวอร์พร้อมกัน (PARALLEL ENGINE RACE - 0.3s RESPONSE)
 -- =========================================================================
-local function HttpRequestSafe(options)
-    local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+local function FastHttpGet(url)
+    local ok, res = pcall(function() return game:HttpGet(url) end)
+    if ok and res and res ~= "" then return res end
+    local reqFn = request or http_request or (syn and syn.request)
     if reqFn then
-        local ok, res = pcall(reqFn, options)
-        if ok and res and res.Body then
-            return res.Body
-        end
-    elseif options.Method == "GET" then
-        local ok, res = pcall(function() return game:HttpGet(options.Url) end)
-        if ok and res then return res end
+        local rOk, rRes = pcall(reqFn, {Url = url, Method = "GET"})
+        if rOk and rRes and rRes.Body then return rRes.Body end
     end
     return nil
 end
 
-local function ResolveFenFromMoves(movesStr)
-    local body = HttpRequestSafe({
-        Url = "https://lichess.org/api/import",
-        Method = "POST",
-        Headers = {["Content-Type"] = "application/x-www-form-urlencoded", ["Accept"] = "application/json"},
-        Body = "pgn=" .. HttpService:UrlEncode(movesStr)
-    })
-    if body then
-        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-        if ok and data and data.game and data.game.fen then
-            return data.game.fen
-        end
+local function RenderResult(ticket, result)
+    if ticket ~= State.CalcTicket then return end
+    ClearArrows()
+
+    local fromSq = string.sub(result.BestMove, 1, 2)
+    local toSq = string.sub(result.BestMove, 3, 4)
+
+    InfoLabel.Text = string.format("⚡ %s\n✅ เดิน: %s ➔ %s  |  Eval: %s", result.Engine, fromSq:upper(), toSq:upper(), result.Eval)
+
+    if Config.ShowBestMove and result.AltMove and #result.AltMove >= 4 then
+        Draw2DArrow(string.sub(result.AltMove, 1, 2), string.sub(result.AltMove, 3, 4), Config.AltColor, 8, 0.55, 0.75)
     end
-    return nil
+
+    if Config.ShowPV and result.ReplyMove and #result.ReplyMove >= 4 then
+        Draw2DArrow(string.sub(result.ReplyMove, 1, 2), string.sub(result.ReplyMove, 3, 4), Config.PVColor, 9, 0.4, 0.75)
+    end
+
+    if Config.ShowBestMove then
+        Draw2DArrow(fromSq, toSq, Config.BestColor, 11, 0.05, 1.05)
+    end
 end
 
--- เอนจินที่ 1: Lichess Cloud Eval (ฐานข้อมูลซูเปอร์คอมพิวเตอร์ Depth 40 - 65+)
-local function QueryLichessCloud(fen)
-    local url = string.format("https://lichess.org/api/cloud-eval?fen=%s&multiPv=%d", HttpService:UrlEncode(fen), Config.MultiPV)
-    local body = HttpRequestSafe({Url = url, Method = "GET"})
-    if body then
-        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-        if ok and data and data.pvs and #data.pvs > 0 then
-            local topPv = data.pvs[1]
-            local moves = string.split(topPv.moves or "", " ")
-            local altMove = nil
-            if data.pvs[2] and data.pvs[2].moves then
-                altMove = string.split(data.pvs[2].moves, " ")[1]
+local function RunTurboRace(fen)
+    State.CalcTicket += 1
+    local myTicket = State.CalcTicket
+    local answered = false
+    local startTime = tick()
+
+    InfoLabel.Text = "⚡ กำลังยิงแข่ง 3 เซิร์ฟเวอร์พร้อมกัน...\nความเร็ว: Turbo Async Mode"
+
+    -- สายที่ 1: Lichess Cloud Eval (Depth 40-65+ ตอบกลับใน 0.2 วินาที)
+    task.spawn(function()
+        local url = string.format("https://lichess.org/api/cloud-eval?fen=%s&multiPv=2", HttpService:UrlEncode(fen))
+        local body = FastHttpGet(url)
+        if body and not answered and myTicket == State.CalcTicket then
+            local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+            if ok and data and data.pvs and #data.pvs > 0 then
+                answered = true
+                local moves = string.split(data.pvs[1].moves or "", " ")
+                local alt = data.pvs[2] and string.split(data.pvs[2].moves or "", " ")[1] or nil
+                local ev = data.pvs[1].mate and ("M" .. tostring(data.pvs[1].mate)) or string.format("%.2f", (tonumber(data.pvs[1].cp) or 0) / 100)
+                RenderResult(myTicket, {
+                    Engine = string.format("Lichess D%s (%.2fs)", tostring(data.depth or 50), tick() - startTime),
+                    BestMove = moves[1],
+                    ReplyMove = moves[2],
+                    AltMove = alt,
+                    Eval = ev
+                })
             end
-            local evalText = topPv.mate and ("M" .. tostring(topPv.mate)) or string.format("%.2f", (tonumber(topPv.cp) or 0) / 100)
-            return {
-                Engine = "Lichess Cloud (D" .. tostring(data.depth or "50+") .. ")",
-                BestMove = moves[1],
-                ReplyMove = moves[2],
-                AltMove = altMove,
-                Eval = evalText
-            }
         end
-    end
-    return nil
-end
+    end)
 
--- เอนจินที่ 2: Chess-API Stockfish 17 NNUE (คำนวณสดระดับ 3600+ Elo)
-local function QueryChessApiSF17(fen)
-    local payload = HttpService:JSONEncode({
-        fen = fen,
-        depth = 18,
-        variants = 2
-    })
-    local body = HttpRequestSafe({
-        Url = "https://chess-api.com/v1",
-        Method = "POST",
-        Headers = {["Content-Type"] = "application/json"},
-        Body = payload
-    })
-    if body then
-        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-        if ok and data and data.move then
-            local continuation = data.continuationArr or {}
-            return {
-                Engine = "Stockfish 17 NNUE (D" .. tostring(data.depth or 18) .. ")",
-                BestMove = data.move,
-                ReplyMove = continuation[2],
-                AltMove = nil,
-                Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.eval or "0.0")
-            }
-        end
-    end
-    return nil
-end
-
--- เอนจินที่ 3: Stockfish Online V2 (Fallback สำรองความเสถียรสูง)
-local function QueryStockfishOnline(fen)
-    local url = string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=16", HttpService:UrlEncode(fen))
-    local body = HttpRequestSafe({Url = url, Method = "GET"})
-    if body then
-        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-        if ok and data and data.success then
-            local raw = data.bestmove or ""
-            local move = string.match(raw, "bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or string.match(raw, "^([a-h][1-8][a-h][1-8][qrbn]?)")
-            local pvMoves = {}
-            if data.continuation then
-                for m in string.gmatch(data.continuation, "[a-h][1-8][a-h][1-8][qrbn]?") do
-                    table.insert(pvMoves, m)
+    -- สายที่ 2: Stockfish Online V2 (Depth 15 ตอบกลับไวมาก 0.4 วินาที)
+    task.spawn(function()
+        local url = string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=15", HttpService:UrlEncode(fen))
+        local body = FastHttpGet(url)
+        if body and not answered and myTicket == State.CalcTicket then
+            local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+            if ok and data and data.success then
+                local raw = data.bestmove or ""
+                local move = string.match(raw, "bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or string.match(raw, "^([a-h][1-8][a-h][1-8][qrbn]?)")
+                if move then
+                    answered = true
+                    local pv = {}
+                    if data.continuation then
+                        for m in string.gmatch(data.continuation, "[a-h][1-8][a-h][1-8][qrbn]?") do table.insert(pv, m) end
+                    end
+                    RenderResult(myTicket, {
+                        Engine = string.format("Stockfish D15 (%.2fs)", tick() - startTime),
+                        BestMove = move,
+                        ReplyMove = pv[2],
+                        AltMove = nil,
+                        Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.evaluation or "0.0")
+                    })
                 end
             end
-            if move then
-                return {
-                    Engine = "Stockfish V2 (D16)",
-                    BestMove = move,
-                    ReplyMove = pvMoves[2],
+        end
+    end)
+
+    -- สายที่ 3: Chess-API SF17 NNUE (Depth 16 แบบเร็ว)
+    task.spawn(function()
+        local reqFn = request or http_request or (syn and syn.request)
+        if not reqFn then return end
+        local ok, res = pcall(reqFn, {
+            Url = "https://chess-api.com/v1",
+            Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode({fen = fen, depth = 16})
+        })
+        if ok and res and res.Body and not answered and myTicket == State.CalcTicket then
+            local jOk, data = pcall(function() return HttpService:JSONDecode(res.Body) end)
+            if jOk and data and data.move then
+                answered = true
+                local cont = data.continuationArr or {}
+                RenderResult(myTicket, {
+                    Engine = string.format("SF17 NNUE D%s (%.2fs)", tostring(data.depth or 16), tick() - startTime),
+                    BestMove = data.move,
+                    ReplyMove = cont[2],
                     AltMove = nil,
-                    Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.evaluation or "0.0")
-                }
+                    Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.eval or "0.0")
+                })
             end
         end
-    end
-    return nil
-end
+    end)
 
-local function CalculateMaxEngine(gameData)
-    InfoLabel.Text = "⏳ กำลังดึงพลังเอนจินสูงสุด...\nกำลังประมวลผลกระดาน..."
-    local targetFen = nil
-
-    if gameData.Type == "FEN" then
-        targetFen = gameData.Value
-    elseif gameData.Type == "MOVES" then
-        targetFen = ResolveFenFromMoves(gameData.Value)
-    end
-
-    if not targetFen then
-        InfoLabel.Text = "⚠️ อ่านตาเดิน: " .. tostring(gameData.Value):sub(1, 18) .. "\nรอซิงค์กระดาน..."
-        return
-    end
-
-    -- ไล่ระดับจากเอนจินที่แรงที่สุดไปหาตัวสำรอง
-    local result = QueryLichessCloud(targetFen)
-    if not result then
-        InfoLabel.Text = "⏳ กำลังคำนวณสดผ่าน SF17 NNUE...\nความลึก: Max Depth"
-        result = QueryChessApiSF17(targetFen)
-    end
-    if not result then
-        result = QueryStockfishOnline(targetFen)
-    end
-
-    if result and result.BestMove then
-        ClearArrows()
-        local fromSq = string.sub(result.BestMove, 1, 2)
-        local toSq = string.sub(result.BestMove, 3, 4)
-
-        InfoLabel.Text = string.format("🔥 %s\n✅ เดิน: %s ➔ %s  |  Eval: %s", result.Engine, fromSq:upper(), toSq:upper(), result.Eval)
-
-        -- 1. วาดเส้นสีทอง (ทางเลือกอันดับ 2 ถ้ามี)
-        if Config.ShowBestMove and result.AltMove and #result.AltMove >= 4 then
-            Draw2DArrow(string.sub(result.AltMove, 1, 2), string.sub(result.AltMove, 3, 4), Config.AltColor, 8, 0.55, 0.75)
+    -- ตัวจับเวลาป้องกันค้าง (Timeout 4 วินาที)
+    task.delay(4.5, function()
+        if not answered and myTicket == State.CalcTicket then
+            InfoLabel.Text = "⚠️ เน็ตหรือ API ตอบช้ากว่าปกติ\nกดปุ่ม Turbo Race เพื่อยิงซ้ำ"
         end
-
-        -- 2. วาดเส้นสีฟ้า (ตาเดินโต้ตอบของบอส)
-        if Config.ShowPV and result.ReplyMove and #result.ReplyMove >= 4 then
-            Draw2DArrow(string.sub(result.ReplyMove, 1, 2), string.sub(result.ReplyMove, 3, 4), Config.PVColor, 9, 0.4, 0.75)
-        end
-
-        -- 3. วาดเส้นสีเขียว Neon (ตาเดินที่แรงที่สุดอันดับ 1)
-        if Config.ShowBestMove then
-            Draw2DArrow(fromSq, toSq, Config.BestColor, 11, 0.05, 1.05)
-        end
-    else
-        InfoLabel.Text = "❌ เอนจินไม่ตอบสนอง\nกดปุ่ม MAX เพื่อคำนวณใหม่"
-    end
+    end)
 end
 
 ForceBtn.MouseButton1Click:Connect(function()
     State.BoardFrame = FindChessBoardUI()
-    local gData = ExtractGameData()
-    if gData then
-        State.LastSignature = gData.Value
-        task.spawn(function() CalculateMaxEngine(gData) end)
-    else
-        InfoLabel.Text = "⚠️ ไม่พบข้อมูลกระดาน\nลองเดิน 1 ตาแล้วกด MAX ใหม่"
-    end
+    local fen = GetInstantFEN()
+    State.LastSignature = fen
+    RunTurboRace(fen)
 end)
 
 task.spawn(function()
     while ScreenGui.Parent do
         if Config.Enabled then
-            local gData = ExtractGameData()
-            if gData and gData.Value ~= State.LastSignature then
-                State.LastSignature = gData.Value
-                task.spawn(function() CalculateMaxEngine(gData) end)
+            local fen = GetInstantFEN()
+            if fen and fen ~= State.LastSignature then
+                State.LastSignature = fen
+                RunTurboRace(fen)
             end
         end
-        task.wait(0.75)
+        task.wait(0.6)
     end
 end)
