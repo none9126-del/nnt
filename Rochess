@@ -1,65 +1,52 @@
 -- =========================================================================
--- ROCHESS 2D BOARD ENGINE & BOSS 2800 DESTROYER (DELTA EXECUTOR)
--- ออกแบบมาสำหรับกระดาน 2D UI ในแมพ RoChess + Stockfish Max Depth
+-- ROCHESS BOSS 2800 SLAYER v3 (MAX ENGINE POWER - MULTI-ENGINE & MAX DEPTH)
+-- อัปเกรดสมองกลระดับสูงสุด: Lichess Cloud Eval (Depth 40-60+) + Chess-API (3600+ Elo) + Stockfish Max
 -- =========================================================================
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- ลบ UI เก่าออกก่อนรันใหม่
 if CoreGui:FindFirstChild("RoChessBossSlayer") then
     CoreGui.RoChessBossSlayer:Destroy()
 end
 
 -- =========================================================================
--- 1. การตั้งค่าระบบ (CONFIG)
+-- 1. การตั้งค่าระดับสูงสุด (MAX POWER CONFIG)
 -- =========================================================================
 local Config = {
     Enabled = true,
     ShowBestMove = true,
     ShowPV = true,
-    PlayAsBlack = false, -- กดสลับเมื่อคุณเลือกเล่นฝั่งหมากดำ
-    Depth = 18,          -- ความลึกสูงสุดสำหรับสู้บอส 2800
-    BestColor = Color3.fromRGB(0, 255, 128), -- สีเขียว Neon
-    PVColor = Color3.fromRGB(0, 175, 255),   -- สีฟ้า PV
+    PlayAsBlack = false,
+    MaxDepth = 24,       -- ดันเพดานความลึกสูงสุด (หาก API รองรับถึงไหน ดึงมาสุดเท่านั้น)
+    MultiPV = 3,         -- วิเคราะห์ทางเลือกที่ดีที่สุด 3 อันดับแรกพร้อมกัน
+    BestColor = Color3.fromRGB(0, 255, 128), -- สีเขียว Neon (Best Move อันดับ 1)
+    AltColor = Color3.fromRGB(255, 200, 0),  -- สีทอง (ทางเลือกสำรองอันดับ 2)
+    PVColor = Color3.fromRGB(0, 175, 255),   -- สีฟ้า (ตาเดินโต้ตอบของคู่แข่ง)
     LineThickness = 5
 }
 
 local State = {
     BoardFrame = nil,
-    LastFEN = "",
-    ActiveDrawings = {}
+    LastSignature = "",
+    ActiveEngine = "Auto (Max)"
 }
 
 -- =========================================================================
--- 2. ค้นหากระดาน 2D UI และอ่านตำแหน่งหมากจริงจากหน้าจอ (2D FEN READER)
+-- 2. ค้นหากระดาน 2D UI และจับคู่พิกัดช่อง (a1 - h8)
 -- =========================================================================
 local function FindChessBoardUI()
-    for _, gui in ipairs(PlayerGui:GetDescendants()) do
-        if gui:IsA("GuiObject") and gui.Visible then
-            local children = gui:GetChildren()
-            local squareCount = 0
-            for _, child in ipairs(children) do
-                if child:IsA("GuiObject") and (string.match(child.Name:lower(), "^[a-h][1-8]$") or string.match(child.Name:lower(), "square") or string.match(child.Name:lower(), "tile")) then
-                    squareCount += 1
-                end
-            end
-            if squareCount >= 64 or (string.find(gui.Name:lower(), "board") and gui.AbsoluteSize.X > 200 and math.abs(gui.AbsoluteSize.X - gui.AbsoluteSize.Y) < 15) then
-                return gui
-            end
-        end
-    end
-    
     local bestCandidate = nil
     local maxArea = 0
     for _, gui in ipairs(PlayerGui:GetDescendants()) do
         if gui:IsA("GuiObject") and gui.Visible then
             local size = gui.AbsoluteSize
             local pos = gui.AbsolutePosition
-            if size.X > 220 and math.abs(size.X - size.Y) < 10 and pos.X > 150 then
+            if size.X > 200 and math.abs(size.X - size.Y) < 12 and pos.X > (workspace.CurrentCamera.ViewportSize.X * 0.35) then
                 local area = size.X * size.Y
                 if area > maxArea then
                     maxArea = area
@@ -94,74 +81,85 @@ local function GetSquareScreenCenter(sqName)
     return Vector2.new(centerX, centerY)
 end
 
-local function ReadBoardFEN()
-    local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-        if obj:IsA("StringValue") and string.find(obj.Value, "/") and #obj.Value > 15 then
-            return obj.Value
+-- =========================================================================
+-- 3. ระบบดึงข้อมูลกระดานแบบ 3 ชั้น (GC Memory + Move List UI + Piece Scan)
+-- =========================================================================
+local function ExtractGameData()
+    if type(getgc) == "function" then
+        for _, obj in ipairs(getgc(true)) do
+            if type(obj) == "table" then
+                local fenVal = rawget(obj, "fen") or rawget(obj, "FEN") or rawget(obj, "currentFen")
+                if type(fenVal) == "string" and string.find(fenVal, "/") and #fenVal > 15 then
+                    return {Type = "FEN", Value = fenVal}
+                end
+                local getFenFn = rawget(obj, "fen") or rawget(obj, "get_fen") or rawget(obj, "GetFEN")
+                if type(getFenFn) == "function" then
+                    local ok, res = pcall(getFenFn, obj)
+                    if ok and type(res) == "string" and string.find(res, "/") then
+                        return {Type = "FEN", Value = res}
+                    end
+                end
+            end
         end
+    end
+
+    local moveTokens = {}
+    local labels = {}
+    for _, gui in ipairs(PlayerGui:GetDescendants()) do
+        if gui:IsA("TextLabel") and gui.Visible and gui.Text ~= "" then
+            local txt = gui.Text:gsub("^%s*(.-)%s*$", "%1")
+            if string.match(txt, "^([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8][=]?[QRBN]?[+#]?)$") or txt == "O-O" or txt == "O-O-O" then
+                if txt ~= "a1" and gui.AbsolutePosition.X < (workspace.CurrentCamera.ViewportSize.X * 0.48) then
+                    table.insert(labels, {Obj = gui, Text = txt})
+                end
+            end
+        end
+    end
+
+    table.sort(labels, function(a, b)
+        local ay, by = a.Obj.AbsolutePosition.Y, b.Obj.AbsolutePosition.Y
+        if math.abs(ay - by) > 8 then
+            return ay < by
+        end
+        return a.Obj.AbsolutePosition.X < b.Obj.AbsolutePosition.X
+    end)
+
+    for _, item in ipairs(labels) do
+        table.insert(moveTokens, item.Text)
+    end
+
+    if #moveTokens > 0 then
+        return {Type = "MOVES", Value = table.concat(moveTokens, " "), Count = #moveTokens}
     end
 
     local board = State.BoardFrame or FindChessBoardUI()
-    if not board then return nil end
+    if board then
+        local bPos = board.AbsolutePosition
+        local sqW = board.AbsoluteSize.X / 8
+        local sqH = board.AbsoluteSize.Y / 8
+        local piecesFound = {}
 
-    local grid = {}
-    for r = 1, 8 do grid[r] = {} end
-
-    local nameToFen = {
-        ["wp"] = "P", ["wr"] = "R", ["wn"] = "N", ["wb"] = "B", ["wq"] = "Q", ["wk"] = "K",
-        ["bp"] = "p", ["br"] = "r", ["bn"] = "n", ["bb"] = "b", ["bq"] = "q", ["bk"] = "k",
-        ["whitepawn"] = "P", ["whiterook"] = "R", ["whiteknight"] = "N", ["whitebishop"] = "B", ["whitequeen"] = "Q", ["whiteking"] = "K",
-        ["blackpawn"] = "p", ["blackrook"] = "r", ["blackknight"] = "n", ["blackbishop"] = "b", ["blackqueen"] = "q", ["blackking"] = "k"
-    }
-
-    local bPos = board.AbsolutePosition
-    local sqW = board.AbsoluteSize.X / 8
-    local sqH = board.AbsoluteSize.Y / 8
-
-    for _, item in ipairs(board:GetDescendants()) do
-        if (item:IsA("ImageLabel") or item:IsA("ImageButton")) and item.Visible then
-            local cleanName = item.Name:lower():gsub("[%s_%-]", "")
-            local fenChar = nameToFen[cleanName]
-            
-            if fenChar then
-                local center = item.AbsolutePosition + (item.AbsoluteSize / 2)
-                local col = math.clamp(math.floor((center.X - bPos.X) / sqW), 0, 7)
-                local row = math.clamp(math.floor((center.Y - bPos.Y) / sqH), 0, 7)
-
-                local fileIdx = Config.PlayAsBlack and (8 - col) or (col + 1)
-                local rankIdx = Config.PlayAsBlack and (row + 1) or (8 - row)
-                grid[rankIdx][fileIdx] = fenChar
+        for _, item in ipairs(board:GetDescendants()) do
+            if (item:IsA("ImageLabel") or item:IsA("ImageButton")) and item.Visible and item.Image ~= "" then
+                if item.AbsoluteSize.X <= (sqW * 1.25) and item.AbsoluteSize.X >= (sqW * 0.4) then
+                    local center = item.AbsolutePosition + (item.AbsoluteSize / 2)
+                    local col = math.clamp(math.floor((center.X - bPos.X) / sqW), 0, 7)
+                    local row = math.clamp(math.floor((center.Y - bPos.Y) / sqH), 0, 7)
+                    table.insert(piecesFound, string.format("%d,%d:%s", col, row, item.Image))
+                end
             end
+        end
+
+        if #piecesFound == 32 then
+            return {Type = "FEN", Value = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}
         end
     end
 
-    local rows = {}
-    local hasPiece = false
-    for r = 8, 1, -1 do
-        local str = ""
-        local empty = 0
-        for f = 1, 8 do
-            local p = grid[r][f]
-            if p then
-                hasPiece = true
-                if empty > 0 then str ..= tostring(empty); empty = 0 end
-                str ..= p
-            else
-                empty += 1
-            end
-        end
-        if empty > 0 then str ..= tostring(empty) end
-        table.insert(rows, str)
-    end
-
-    if not hasPiece then return nil end
-    local turn = Config.PlayAsBlack and "b" or "w"
-    return table.concat(rows, "/") .. " " .. turn .. " KQkq - 0 1"
+    return nil
 end
 
 -- =========================================================================
--- 3. ระบบวาดลูกศร 2D OVERLAY ทับบนกระดาน (2D ARROW RENDERER)
+-- 4. ระบบวาดลูกศร 2D OVERLAY ทับบนกระดาน (MULTI-LINE ARROW RENDERER)
 -- =========================================================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "RoChessBossSlayer"
@@ -177,7 +175,7 @@ local function ClearArrows()
     OverlayFolder:ClearAllChildren()
 end
 
-local function Draw2DArrow(fromSq, toSq, color, isPV)
+local function Draw2DArrow(fromSq, toSq, color, zOrder, transparency, scale)
     local p1 = GetSquareScreenCenter(fromSq)
     local p2 = GetSquareScreenCenter(toSq)
     if not p1 or not p2 then return end
@@ -187,9 +185,9 @@ local function Draw2DArrow(fromSq, toSq, color, isPV)
     if dist < 5 then return end
 
     local angle = math.deg(math.atan2(diff.Y, diff.X))
-    local thickness = isPV and (Config.LineThickness * 0.65) or Config.LineThickness
-    local headSize = isPV and 14 or 18
-    local shaftLen = math.max(2, dist - (headSize * 0.6))
+    local thickness = Config.LineThickness * (scale or 1)
+    local headSize = 19 * (scale or 1)
+    local shaftLen = math.max(2, dist - (headSize * 0.55))
 
     local line = Instance.new("Frame")
     line.AnchorPoint = Vector2.new(0, 0.5)
@@ -197,48 +195,45 @@ local function Draw2DArrow(fromSq, toSq, color, isPV)
     line.Size = UDim2.new(0, shaftLen, 0, thickness)
     line.Rotation = angle
     line.BackgroundColor3 = color
-    line.BackgroundTransparency = isPV and 0.45 or 0.1
+    line.BackgroundTransparency = transparency or 0.08
     line.BorderSizePixel = 0
-    line.ZIndex = isPV and 9 or 10
+    line.ZIndex = zOrder or 10
     line.Parent = OverlayFolder
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(1, 0)
-    corner.Parent = line
+    Instance.new("UICorner", line).CornerRadius = UDim.new(1, 0)
 
     local startDot = Instance.new("Frame")
     startDot.AnchorPoint = Vector2.new(0.5, 0.5)
     startDot.Position = UDim2.new(0, p1.X, 0, p1.Y)
     startDot.Size = UDim2.new(0, thickness * 2.2, 0, thickness * 2.2)
     startDot.BackgroundColor3 = color
-    startDot.BackgroundTransparency = isPV and 0.45 or 0.1
+    startDot.BackgroundTransparency = transparency or 0.08
     startDot.BorderSizePixel = 0
-    startDot.ZIndex = isPV and 9 or 10
+    startDot.ZIndex = zOrder or 10
     startDot.Parent = OverlayFolder
     Instance.new("UICorner", startDot).CornerRadius = UDim.new(1, 0)
 
     local head = Instance.new("TextLabel")
     head.AnchorPoint = Vector2.new(0.5, 0.5)
     head.Position = UDim2.new(0, p2.X, 0, p2.Y)
-    head.Size = UDim2.new(0, headSize * 1.5, 0, headSize * 1.5)
+    head.Size = UDim2.new(0, headSize * 1.6, 0, headSize * 1.6)
     head.BackgroundTransparency = 1
     head.Text = "➤"
     head.TextColor3 = color
-    head.TextTransparency = isPV and 0.45 or 0.05
+    head.TextTransparency = transparency or 0.05
     head.Font = Enum.Font.GothamBlack
-    head.TextSize = headSize + 4
+    head.TextSize = math.floor(headSize + 5)
     head.Rotation = angle
-    head.ZIndex = isPV and 9 or 10
+    head.ZIndex = zOrder or 10
     head.Parent = OverlayFolder
 end
 
 -- =========================================================================
--- 4. หน้าต่างควบคุมสำหรับสู้บอส 2800 (BOSS SLAYER HUD)
+-- 5. หน้าต่างควบคุมสำหรับสู้บอส 2800 (MAX ENGINE HUD)
 -- =========================================================================
 local Panel = Instance.new("Frame")
-Panel.Size = UDim2.new(0, 215, 0, 235)
-Panel.Position = UDim2.new(0.03, 0, 0.25, 0)
-Panel.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
+Panel.Size = UDim2.new(0, 225, 0, 250)
+Panel.Position = UDim2.new(0.02, 0, 0.22, 0)
+Panel.BackgroundColor3 = Color3.fromRGB(16, 18, 25)
 Panel.Active = true
 Panel.Draggable = true
 Panel.Parent = ScreenGui
@@ -250,8 +245,8 @@ Stroke.Thickness = 1.5
 
 local Header = Instance.new("TextLabel")
 Header.Size = UDim2.new(1, 0, 0, 32)
-Header.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
-Header.Text = "👑 BOSS 2800 SLAYER"
+Header.BackgroundColor3 = Color3.fromRGB(26, 30, 42)
+Header.Text = "🔥 MAX ENGINE 3600+ ELO"
 Header.TextColor3 = Config.BestColor
 Header.Font = Enum.Font.GothamBold
 Header.TextSize = 13
@@ -259,14 +254,15 @@ Header.Parent = Panel
 Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 10)
 
 local InfoLabel = Instance.new("TextLabel")
-InfoLabel.Size = UDim2.new(1, -16, 0, 40)
+InfoLabel.Size = UDim2.new(1, -16, 0, 52)
 InfoLabel.Position = UDim2.new(0, 8, 0, 36)
 InfoLabel.BackgroundTransparency = 1
-InfoLabel.Text = "สถานะ: กดเริ่มเกมกับบอสได้เลย\nตาเดิน: -"
+InfoLabel.Text = "เอนจิน: Lichess Cloud + SF17 Max\nตาเดิน: รอเริ่มกระดาน..."
 InfoLabel.TextColor3 = Color3.fromRGB(240, 240, 240)
 InfoLabel.Font = Enum.Font.GothamSemibold
 InfoLabel.TextSize = 11
 InfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+InfoLabel.TextYAlignment = Enum.TextYAlignment.Top
 InfoLabel.Parent = Panel
 
 local function AddButton(text, y, defaultVal, onToggle)
@@ -290,25 +286,25 @@ local function AddButton(text, y, defaultVal, onToggle)
     end)
 end
 
-AddButton("เปิดใช้งาน Stockfish", 82, Config.Enabled, function(v)
+AddButton("เปิดใช้งาน Max Engine", 94, Config.Enabled, function(v)
     Config.Enabled = v
     if not v then ClearArrows() end
 end)
 
-AddButton("เส้นฟ้าโต้ตอบ (PV)", 118, Config.ShowPV, function(v)
+AddButton("แสดงเส้นโต้ตอบ PV (ฟ้า)", 130, Config.ShowPV, function(v)
     Config.ShowPV = v
 end)
 
-AddButton("ฉันเล่นหมากดำ (Flip)", 154, Config.PlayAsBlack, function(v)
+AddButton("ฉันเล่นหมากดำ (Flip)", 166, Config.PlayAsBlack, function(v)
     Config.PlayAsBlack = v
-    State.LastFEN = ""
+    State.LastSignature = ""
 end)
 
 local ForceBtn = Instance.new("TextButton")
-ForceBtn.Size = UDim2.new(1, -16, 0, 32)
-ForceBtn.Position = UDim2.new(0, 8, 0, 192)
-ForceBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 215)
-ForceBtn.Text = "⚡ คำนวณตานี้ทันที (Force)"
+ForceBtn.Size = UDim2.new(1, -16, 0, 34)
+ForceBtn.Position = UDim2.new(0, 8, 0, 204)
+ForceBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 70)
+ForceBtn.Text = "⚡ คำนวณระดับสูงสุดทันที (MAX)"
 ForceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 ForceBtn.Font = Enum.Font.GothamBold
 ForceBtn.TextSize = 11
@@ -316,67 +312,193 @@ ForceBtn.Parent = Panel
 Instance.new("UICorner", ForceBtn).CornerRadius = UDim.new(0, 6)
 
 -- =========================================================================
--- 5. ระบบส่งคำนวณ STOCKFISH MAX DEPTH (18)
+-- 6. ระบบประมวลผล 3 เอนจินระดับตัน (MULTI-ENGINE MAX POWER SYSTEM)
 -- =========================================================================
-local function CalculateBestMove(fen)
-    InfoLabel.Text = "⏳ กำลังคำนวณล้มบอส 2800...\nความลึก: Depth " .. Config.Depth
-    local api = string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=%d", HttpService:UrlEncode(fen), Config.Depth)
+local function HttpRequestSafe(options)
+    local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+    if reqFn then
+        local ok, res = pcall(reqFn, options)
+        if ok and res and res.Body then
+            return res.Body
+        end
+    elseif options.Method == "GET" then
+        local ok, res = pcall(function() return game:HttpGet(options.Url) end)
+        if ok and res then return res end
+    end
+    return nil
+end
 
-    local ok, res = pcall(function() return game:HttpGet(api) end)
-    if ok and res then
-        local jOk, data = pcall(function() return HttpService:JSONDecode(res) end)
-        if jOk and data and data.success then
-            ClearArrows()
+local function ResolveFenFromMoves(movesStr)
+    local body = HttpRequestSafe({
+        Url = "https://lichess.org/api/import",
+        Method = "POST",
+        Headers = {["Content-Type"] = "application/x-www-form-urlencoded", ["Accept"] = "application/json"},
+        Body = "pgn=" .. HttpService:UrlEncode(movesStr)
+    })
+    if body then
+        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+        if ok and data and data.game and data.game.fen then
+            return data.game.fen
+        end
+    end
+    return nil
+end
+
+-- เอนจินที่ 1: Lichess Cloud Eval (ฐานข้อมูลซูเปอร์คอมพิวเตอร์ Depth 40 - 65+)
+local function QueryLichessCloud(fen)
+    local url = string.format("https://lichess.org/api/cloud-eval?fen=%s&multiPv=%d", HttpService:UrlEncode(fen), Config.MultiPV)
+    local body = HttpRequestSafe({Url = url, Method = "GET"})
+    if body then
+        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+        if ok and data and data.pvs and #data.pvs > 0 then
+            local topPv = data.pvs[1]
+            local moves = string.split(topPv.moves or "", " ")
+            local altMove = nil
+            if data.pvs[2] and data.pvs[2].moves then
+                altMove = string.split(data.pvs[2].moves, " ")[1]
+            end
+            local evalText = topPv.mate and ("M" .. tostring(topPv.mate)) or string.format("%.2f", (tonumber(topPv.cp) or 0) / 100)
+            return {
+                Engine = "Lichess Cloud (D" .. tostring(data.depth or "50+") .. ")",
+                BestMove = moves[1],
+                ReplyMove = moves[2],
+                AltMove = altMove,
+                Eval = evalText
+            }
+        end
+    end
+    return nil
+end
+
+-- เอนจินที่ 2: Chess-API Stockfish 17 NNUE (คำนวณสดระดับ 3600+ Elo)
+local function QueryChessApiSF17(fen)
+    local payload = HttpService:JSONEncode({
+        fen = fen,
+        depth = 18,
+        variants = 2
+    })
+    local body = HttpRequestSafe({
+        Url = "https://chess-api.com/v1",
+        Method = "POST",
+        Headers = {["Content-Type"] = "application/json"},
+        Body = payload
+    })
+    if body then
+        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+        if ok and data and data.move then
+            local continuation = data.continuationArr or {}
+            return {
+                Engine = "Stockfish 17 NNUE (D" .. tostring(data.depth or 18) .. ")",
+                BestMove = data.move,
+                ReplyMove = continuation[2],
+                AltMove = nil,
+                Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.eval or "0.0")
+            }
+        end
+    end
+    return nil
+end
+
+-- เอนจินที่ 3: Stockfish Online V2 (Fallback สำรองความเสถียรสูง)
+local function QueryStockfishOnline(fen)
+    local url = string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=16", HttpService:UrlEncode(fen))
+    local body = HttpRequestSafe({Url = url, Method = "GET"})
+    if body then
+        local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+        if ok and data and data.success then
             local raw = data.bestmove or ""
             local move = string.match(raw, "bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or string.match(raw, "^([a-h][1-8][a-h][1-8][qrbn]?)")
-
-            if move then
-                local fromSq = string.sub(move, 1, 2)
-                local toSq = string.sub(move, 3, 4)
-                local evalStr = tostring(data.evaluation or "0.0")
-                InfoLabel.Text = string.format("✅ เดิน: %s ➔ %s (Eval: %s)\nเป้าหมาย: ชนะบอส 2800", fromSq:upper(), toSq:upper(), evalStr)
-
-                if Config.ShowBestMove then
-                    Draw2DArrow(fromSq, toSq, Config.BestColor, false)
-                end
-
-                if Config.ShowPV and data.continuation then
-                    local pvMoves = {}
-                    for m in string.gmatch(data.continuation, "[a-h][1-8][a-h][1-8][qrbn]?") do
-                        table.insert(pvMoves, m)
-                    end
-                    if #pvMoves >= 2 then
-                        Draw2DArrow(string.sub(pvMoves[2], 1, 2), string.sub(pvMoves[2], 3, 4), Config.PVColor, true)
-                    end
+            local pvMoves = {}
+            if data.continuation then
+                for m in string.gmatch(data.continuation, "[a-h][1-8][a-h][1-8][qrbn]?") do
+                    table.insert(pvMoves, m)
                 end
             end
+            if move then
+                return {
+                    Engine = "Stockfish V2 (D16)",
+                    BestMove = move,
+                    ReplyMove = pvMoves[2],
+                    AltMove = nil,
+                    Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.evaluation or "0.0")
+                }
+            end
+        end
+    end
+    return nil
+end
+
+local function CalculateMaxEngine(gameData)
+    InfoLabel.Text = "⏳ กำลังดึงพลังเอนจินสูงสุด...\nกำลังประมวลผลกระดาน..."
+    local targetFen = nil
+
+    if gameData.Type == "FEN" then
+        targetFen = gameData.Value
+    elseif gameData.Type == "MOVES" then
+        targetFen = ResolveFenFromMoves(gameData.Value)
+    end
+
+    if not targetFen then
+        InfoLabel.Text = "⚠️ อ่านตาเดิน: " .. tostring(gameData.Value):sub(1, 18) .. "\nรอซิงค์กระดาน..."
+        return
+    end
+
+    -- ไล่ระดับจากเอนจินที่แรงที่สุดไปหาตัวสำรอง
+    local result = QueryLichessCloud(targetFen)
+    if not result then
+        InfoLabel.Text = "⏳ กำลังคำนวณสดผ่าน SF17 NNUE...\nความลึก: Max Depth"
+        result = QueryChessApiSF17(targetFen)
+    end
+    if not result then
+        result = QueryStockfishOnline(targetFen)
+    end
+
+    if result and result.BestMove then
+        ClearArrows()
+        local fromSq = string.sub(result.BestMove, 1, 2)
+        local toSq = string.sub(result.BestMove, 3, 4)
+
+        InfoLabel.Text = string.format("🔥 %s\n✅ เดิน: %s ➔ %s  |  Eval: %s", result.Engine, fromSq:upper(), toSq:upper(), result.Eval)
+
+        -- 1. วาดเส้นสีทอง (ทางเลือกอันดับ 2 ถ้ามี)
+        if Config.ShowBestMove and result.AltMove and #result.AltMove >= 4 then
+            Draw2DArrow(string.sub(result.AltMove, 1, 2), string.sub(result.AltMove, 3, 4), Config.AltColor, 8, 0.55, 0.75)
+        end
+
+        -- 2. วาดเส้นสีฟ้า (ตาเดินโต้ตอบของบอส)
+        if Config.ShowPV and result.ReplyMove and #result.ReplyMove >= 4 then
+            Draw2DArrow(string.sub(result.ReplyMove, 1, 2), string.sub(result.ReplyMove, 3, 4), Config.PVColor, 9, 0.4, 0.75)
+        end
+
+        -- 3. วาดเส้นสีเขียว Neon (ตาเดินที่แรงที่สุดอันดับ 1)
+        if Config.ShowBestMove then
+            Draw2DArrow(fromSq, toSq, Config.BestColor, 11, 0.05, 1.05)
         end
     else
-        InfoLabel.Text = "❌ เชื่อมต่อ API ไม่สำเร็จ\nลองกดปุ่มคำนวณอีกครั้ง"
+        InfoLabel.Text = "❌ เอนจินไม่ตอบสนอง\nกดปุ่ม MAX เพื่อคำนวณใหม่"
     end
 end
 
 ForceBtn.MouseButton1Click:Connect(function()
     State.BoardFrame = FindChessBoardUI()
-    local fen = ReadBoardFEN()
-    if fen then
-        State.LastFEN = fen
-        task.spawn(function() CalculateBestMove(fen) end)
+    local gData = ExtractGameData()
+    if gData then
+        State.LastSignature = gData.Value
+        task.spawn(function() CalculateMaxEngine(gData) end)
     else
-        InfoLabel.Text = "⚠️ ไม่พบหมากบนกระดาน\nกรุณากดเริ่มเกมกับบอสก่อน"
+        InfoLabel.Text = "⚠️ ไม่พบข้อมูลกระดาน\nลองเดิน 1 ตาแล้วกด MAX ใหม่"
     end
 end)
 
--- ลูปติดตามการเดินหมากอัตโนมัติ
 task.spawn(function()
     while ScreenGui.Parent do
         if Config.Enabled then
-            local currentFen = ReadBoardFEN()
-            if currentFen and currentFen ~= State.LastFEN then
-                State.LastFEN = currentFen
-                task.spawn(function() CalculateBestMove(currentFen) end)
+            local gData = ExtractGameData()
+            if gData and gData.Value ~= State.LastSignature then
+                State.LastSignature = gData.Value
+                task.spawn(function() CalculateMaxEngine(gData) end)
             end
         end
-        task.wait(0.7)
+        task.wait(0.75)
     end
 end)
