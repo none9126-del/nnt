@@ -28,6 +28,7 @@ local meta_file = "bestconfig.json"
  
 local highlight_green = Color3.fromRGB(50, 205, 50)
 local highlight_blue  = Color3.fromRGB(30, 144, 255)
+local highlight_red   = Color3.fromRGB(255, 55, 65)
 local promotion_types = { q = 5, r = 4, b = 3, n = 2 }
  
 local state = {
@@ -38,6 +39,7 @@ local state = {
     autoPlayChoice = "first best",
     showBest = false,
     showSecond = false,
+    showRisk = false,
     autoloadConfig = false,
     currentConfig = "",
     controller = nil,
@@ -52,7 +54,8 @@ local state = {
     lastAutoFen = nil,
     lastFailFen = nil,
     best = nil,
-    secondBest = nil
+    secondBest = nil,
+    thirdBest = nil
 }
  
 local ui = {}
@@ -144,6 +147,7 @@ local function applyConfigData(data)
     if type(data.depth) == "number" then state.depth = math.clamp(math.floor(data.depth), 4, 40) end
     if type(data.showBest) == "boolean" then state.showBest = data.showBest end
     if type(data.showSecond) == "boolean" then state.showSecond = data.showSecond end
+    if type(data.showRisk) == "boolean" then state.showRisk = data.showRisk end
 end
  
 local function getCurrentConfigData()
@@ -154,7 +158,8 @@ local function getCurrentConfigData()
         depth = state.depth,
         autoPlayChoice = state.autoPlayChoice,
         showBest = state.showBest,
-        showSecond = state.showSecond
+        showSecond = state.showSecond,
+        showRisk = state.showRisk
     }
 end
  
@@ -173,7 +178,7 @@ local function refreshDropdown(component, values, currentValue)
 end
  
  
-local invalidateAnalysis, isController, getUpvalueValues, findController, getPosition, currentFen, isMyTurn, moveBlockReason, clearArrows, clearBestArrow, clearSecondArrow, isArrowIntact, drawArrow, analyzeVortexBot, analyzeChessApi, analyzePosition, sendUciMove, startWorker, runAnalysis, setAutoPlay
+local invalidateAnalysis, isController, getUpvalueValues, findController, getPosition, currentFen, isMyTurn, moveBlockReason, clearArrows, clearBestArrow, clearSecondArrow, clearRiskArrow, isArrowIntact, drawArrow, analyzeVortexBot, analyzeChessApi, analyzePosition, sendUciMove, startWorker, runAnalysis, setAutoPlay
  
 loadMeta()
 if state.autoloadConfig and state.currentConfig ~= "" then
@@ -200,18 +205,37 @@ pcall(function()
     Window:SetToggleKey(Enum.KeyCode.K)
 end)
  
-local VortexTab = Window:Tab({ Title = "main", Icon = "cpu" })
-local ClosetTab = Window:Tab({ Title = "visuals", Icon = "shirt" })
-local SettingsTab = Window:Tab({ Title = "settings", Icon = "settings" })
+local VortexTab = Window:Tab({ Title = "วิเคราะห์หมาก", Icon = "cpu" })
+local ClosetTab = Window:Tab({ Title = "แสดงผล", Icon = "shirt" })
+local SettingsTab = Window:Tab({ Title = "ตั้งค่า", Icon = "settings" })
  
-local VortexSection = VortexTab:Section({ Title = "stockfish", Box = true, Opened = true })
-local ClosetSection = ClosetTab:Section({ Title = "visuals", Box = true, Opened = true })
-local ConfigsSection = SettingsTab:Section({ Title = "config options", Box = true, Opened = true })
-local AutoSection = SettingsTab:Section({ Title = "auto load", Box = true, Opened = true })
+local VortexSection = VortexTab:Section({ Title = "เอนจินหมากรุก", Box = true, Opened = true })
+local ClosetSection = ClosetTab:Section({ Title = "ลูกศรแนะนำการเดิน", Box = true, Opened = true })
+local ConfigsSection = SettingsTab:Section({ Title = "จัดการการตั้งค่า", Box = true, Opened = true })
+local AutoSection = SettingsTab:Section({ Title = "โหลดการตั้งค่าอัตโนมัติ", Box = true, Opened = true })
+
+-- แผงแสดงความคืบหน้าและผลวิเคราะห์จากเอนจิน
+ui.analysisParagraph = VortexSection:Paragraph({
+    Title = "สถานะการวิเคราะห์",
+    Desc = "รอเริ่มวิเคราะห์ตำแหน่งหมาก..."
+})
+
+local function setAnalysisDisplay(title, description)
+    if not ui.analysisParagraph then return end
+    pcall(function()
+        ui.analysisParagraph:Set({ Title = title, Desc = description })
+    end)
+end
+
+local function formatEngineScore(score)
+    local n = tonumber(score)
+    if not n then return "ไม่มีข้อมูลคะแนน" end
+    return (n > 0 and "+" or "") .. tostring(n)
+end
  
 ui.autoPlayToggle = VortexSection:Toggle({
-    Title = "auto move",
-    Desc = "let bots play (lowk blatant)",
+    Title = "เดินหมากอัตโนมัติ",
+    Desc = "ให้เอนจินเลือกและเดินหมากให้โดยอัตโนมัติ",
     Value = state.autoPlay,
     Callback = function(value)
         setAutoPlay(value)
@@ -225,15 +249,15 @@ setAutoPlay = function(value)
     if value then
         state.lastAutoFen = nil
         startWorker()
-        notify("auto move", "toggled", "play")
+        notify("เดินหมากอัตโนมัติ", "เปิดใช้งานแล้ว", "play")
     else
-        notify("auto move", "untoggled", "circle-stop")
+        notify("เดินหมากอัตโนมัติ", "ปิดใช้งานแล้ว", "circle-stop")
     end
 end
  
 ui.autoPlayKeybind = VortexSection:Keybind({
-    Title = "auto move keybind",
-    Desc = "keybind 4 automove",
+    Title = "ปุ่มลัดเปิด/ปิดการเดินอัตโนมัติ",
+    Desc = "กด J เพื่อสลับการเดินหมากอัตโนมัติ",
     Value = Enum.KeyCode.J,
     Callback = function()
         local newValue = not state.autoPlay
@@ -251,21 +275,21 @@ ui.autoPlayKeybind = VortexSection:Keybind({
 })
  
 ui.modelDropdown = VortexSection:Dropdown({
-    Title = "stockfish options",
-    Desc = "pick the bot",
-    Values = { "vortex bot", "chess api" },
-    Value = state.model,
+    Title = "เลือกเอนจินวิเคราะห์",
+    Desc = "เลือกตัววิเคราะห์หมากที่ต้องการใช้",
+    Values = { "Vortex Bot", "Chess API" },
+    Value = state.model == "chess api" and "Chess API" or "Vortex Bot",
     Callback = function(value)
-        state.model = value
+        state.model = value == "Chess API" and "chess api" or "vortex bot"
         invalidateAnalysis(true)
         clearArrows()
-        notify("model changed", "using " .. value, "cpu")
+        notify("เปลี่ยนเอนจินแล้ว", "กำลังใช้ " .. value, "cpu")
     end
 })
  
 ui.moveDelaySlider = VortexSection:Slider({
-    Title = "move delay",
-    Desc = "the delay for autoplay",
+    Title = "เวลาหน่วงก่อนเดินหมาก",
+    Desc = "กำหนดเวลารอก่อนให้เอนจินเดินหมาก",
     Step = 0.05,
     Value = { Min = 0.1, Max = 2, Default = state.playDelay },
     Callback = function(value)
@@ -274,32 +298,32 @@ ui.moveDelaySlider = VortexSection:Slider({
 })
  
 ui.depthSlider = VortexSection:Slider({
-    Title = "thinking depth",
-    Desc = "higher = stronger might delay the bots tho",
+    Title = "ความลึกในการวิเคราะห์ (Depth)",
+    Desc = "ค่าสูงขึ้นอาจวิเคราะห์ได้ลึกขึ้น แต่ใช้เวลามากขึ้น (สูงสุด 40)",
     Step = 1,
     Value = { Min = 4, Max = 40, Default = state.depth },
     Callback = function(value)
-        state.depth = math.clamp(math.floor(tonumber(value) or 12), 4, 24)
+        state.depth = math.clamp(math.floor(tonumber(value) or 12), 4, 40)
         invalidateAnalysis(true)
         clearArrows()
     end
 })
  
 ui.autoPlayDropdown = VortexSection:Dropdown({
-    Title = "auto play",
-    Desc = "what move autoplay plays",
-    Values = { "first best", "second best" },
-    Value = state.autoPlayChoice,
+    Title = "เลือกหมากที่จะเดิน",
+    Desc = "เลือกว่าจะเดินหมากอันดับหนึ่งหรืออันดับสอง",
+    Values = { "หมากที่ดีที่สุด", "หมากอันดับสอง" },
+    Value = state.autoPlayChoice == "second best" and "หมากอันดับสอง" or "หมากที่ดีที่สุด",
     Callback = function(value)
-        state.autoPlayChoice = value
+        state.autoPlayChoice = value == "หมากอันดับสอง" and "second best" or "first best"
         state.lastAutoFen = nil
-        notify("auto play", value, "move")
+        notify("เลือกหมากสำหรับเดินอัตโนมัติ", value, "move")
     end
 })
  
 ui.showBestToggle = ClosetSection:Toggle({
-    Title = "show best move",
-    Desc = "show best move (green)",
+    Title = "แสดงหมากที่ดีที่สุด",
+    Desc = "แสดงลูกศรสีเขียวสำหรับหมากอันดับหนึ่ง",
     Value = state.showBest,
     Callback = function(value)
         state.showBest = value
@@ -314,8 +338,8 @@ ui.showBestToggle = ClosetSection:Toggle({
 })
  
 ui.showSecondToggle = ClosetSection:Toggle({
-    Title = "show second best move",
-    Desc = "shows second best move (blue)",
+    Title = "แสดงหมากอันดับสอง",
+    Desc = "แสดงลูกศรสีน้ำเงินสำหรับหมากอันดับสอง",
     Value = state.showSecond,
     Callback = function(value)
         state.showSecond = value
@@ -328,45 +352,57 @@ ui.showSecondToggle = ClosetSection:Toggle({
         end
     end
 })
+
+ui.showRiskToggle = ClosetSection:Toggle({
+    Title = "เตือนหมากที่อาจเสียเปรียบ (สีแดง)",
+    Desc = "แสดงตัวเลือกอันดับ 3 สีแดงเมื่อคะแนน Vortex ตามหลังอันดับ 1 อย่างน้อย 100 หน่วย",
+    Value = state.showRisk,
+    Callback = function(value)
+        state.showRisk = value
+        local app = state.controller
+        if not value then clearRiskArrow(app) end
+        if value and not state.workerRunning then startWorker() end
+    end
+})
  
 local configNameInput = ""
 ui.chooseConfigDropdown = nil
  
 ConfigsSection:Input({
-    Title = "name config",
-    Desc = "name for new config.",
+    Title = "ตั้งชื่อชุดการตั้งค่า",
+    Desc = "พิมพ์ชื่อสำหรับบันทึกการตั้งค่า",
     Value = "",
     InputIcon = "pen",
     Type = "Input",
-    Placeholder = "legit-config",
+    Placeholder = "ตัวอย่าง: ค่าที่ใช้ประจำ",
     Callback = function(value)
         configNameInput = tostring(value or "")
     end
 })
  
 ConfigsSection:Button({
-    Title = "create config",
+    Title = "สร้างชุดการตั้งค่า",
     Icon = "file-plus",
     Callback = function()
         local name = configNameInput
         if name == "" then
-            notify("no name", "choose a name", "circle-alert")
+            notify("ยังไม่ได้ตั้งชื่อ", "กรุณาพิมพ์ชื่อชุดการตั้งค่าก่อน", "circle-alert")
             return
         end
         if saveConfig(name, getCurrentConfigData()) then
             state.currentConfig = name
             saveMeta()
-            notify("config created", name, "check")
+            notify("สร้างชุดการตั้งค่าแล้ว", name, "check")
             refreshDropdown(ui.chooseConfigDropdown, listConfigs(), name)
         else
-            notify("uh oh", "creating the fig failed", "circle-alert")
+            notify("สร้างไม่สำเร็จ", "ไม่สามารถบันทึกไฟล์การตั้งค่าได้", "circle-alert")
         end
     end
 })
  
 ui.chooseConfigDropdown = ConfigsSection:Dropdown({
-    Title = "choose config",
-    Desc = "choose ur config ",
+    Title = "เลือกชุดการตั้งค่า",
+    Desc = "เลือกชุดการตั้งค่าที่เคยบันทึกไว้",
     Values = listConfigs(),
     Value = state.currentConfig,
     Callback = function(value)
@@ -375,45 +411,46 @@ ui.chooseConfigDropdown = ConfigsSection:Dropdown({
         if data then
             applyConfigData(data)
             setControl(ui.autoPlayToggle, state.autoPlay)
-            setControl(ui.modelDropdown, state.model)
+            setControl(ui.modelDropdown, state.model == "chess api" and "Chess API" or "Vortex Bot")
             setControl(ui.moveDelaySlider, state.playDelay)
             setControl(ui.depthSlider, state.depth)
-            setControl(ui.autoPlayDropdown, state.autoPlayChoice)
+            setControl(ui.autoPlayDropdown, state.autoPlayChoice == "second best" and "หมากอันดับสอง" or "หมากที่ดีที่สุด")
             setControl(ui.showBestToggle, state.showBest)
             setControl(ui.showSecondToggle, state.showSecond)
+            setControl(ui.showRiskToggle, state.showRisk)
             invalidateAnalysis(true)
             clearArrows()
             saveMeta()
             if state.autoPlay or state.showBest or state.showSecond then
                 startWorker()
             end
-            notify("config loaded", value, "check")
+            notify("โหลดชุดการตั้งค่าแล้ว", value, "check")
         end
     end
 })
  
 ConfigsSection:Button({
-    Title = "overwrite config",
+    Title = "บันทึกทับชุดเดิม",
     Icon = "save",
     Callback = function()
         if state.currentConfig == "" then
-            notify("no config", "ru deadass?", "circle-alert")
+            notify("ยังไม่ได้เลือกชุดการตั้งค่า", "กรุณาเลือกชุดที่ต้องการบันทึกทับ", "circle-alert")
             return
         end
         if saveConfig(state.currentConfig, getCurrentConfigData()) then
-            notify("saved", state.currentConfig, "check")
+            notify("บันทึกแล้ว", state.currentConfig, "check")
         else
-            notify("save failed", "yikes save failed", "circle-alert")
+            notify("บันทึกไม่สำเร็จ", "ไม่สามารถเขียนไฟล์การตั้งค่าได้", "circle-alert")
         end
     end
 })
  
 ConfigsSection:Button({
-    Title = "delete config",
+    Title = "ลบชุดการตั้งค่า",
     Icon = "trash",
     Callback = function()
         if state.currentConfig == "" then
-            notify("no config", "hey smartass choose a cofing", "circle-alert")
+            notify("ยังไม่ได้เลือกชุดการตั้งค่า", "กรุณาเลือกชุดที่ต้องการลบ", "circle-alert")
             return
         end
         deleteConfig(state.currentConfig)
@@ -421,22 +458,22 @@ ConfigsSection:Button({
         state.currentConfig = ""
         saveMeta()
         refreshDropdown(ui.chooseConfigDropdown, listConfigs(), "")
-        notify("config deleted", deleted, "check")
+        notify("ลบชุดการตั้งค่าแล้ว", deleted, "check")
     end
 })
  
 ui.autoloadConfigToggle = AutoSection:Toggle({
-    Title = "autoload config",
-    Desc = "it autoloads the config (no really?!)",
+    Title = "โหลดชุดการตั้งค่าอัตโนมัติ",
+    Desc = "เปิดไว้เพื่อโหลดชุดการตั้งค่าล่าสุดเมื่อเริ่มใช้งาน",
     Value = state.autoloadConfig,
     Callback = function(value)
         state.autoloadConfig = value
         saveMeta()
-        notify("autoload config", value and "on" or "off", value and "check" or "x")
+        notify("โหลดอัตโนมัติ", value and "เปิด" or "ปิด", value and "check" or "x")
     end
 })
  
-notify("yessireyyy", "we ready", "check")
+notify("พร้อมใช้งาน", "เอนจินหมากรุกพร้อมวิเคราะห์แล้ว", "check")
  
 invalidateAnalysis = function(clearSecondBest)
     state.best = nil
@@ -578,6 +615,8 @@ clearArrows = function(app)
     app.board:setArrow("best_arrow", nil)
     app.board:setTint("second_best_arrow", nil)
     app.board:setArrow("second_best_arrow", nil)
+    app.board:setTint("risk_arrow", nil)
+    app.board:setArrow("risk_arrow", nil)
 end
  
 clearBestArrow = function(app)
@@ -592,6 +631,13 @@ clearSecondArrow = function(app)
     if not app or not app.board then return end
     app.board:setTint("second_best_arrow", nil)
     app.board:setArrow("second_best_arrow", nil)
+end
+
+clearRiskArrow = function(app)
+    app = app or state.controller
+    if not app or not app.board then return end
+    app.board:setTint("risk_arrow", nil)
+    app.board:setArrow("risk_arrow", nil)
 end
  
 isArrowIntact = function(app, name, fromIndex, toIndex, color)
@@ -651,7 +697,7 @@ analyzeVortexBot = function(fen, depth, token)
     search.slice = 0.004
     search.sliceStart = os.clock()
     search.cancelled = function() return state.destroyed or token ~= state.analysisToken end
-    search.multiPV = 2
+    search.multiPV = 3
  
     local scores
     local multiScores
@@ -662,18 +708,31 @@ analyzeVortexBot = function(fen, depth, token)
         if state.destroyed or token ~= state.analysisToken or os.clock() >= deadline then
             break
         end
+        setAnalysisDisplay("กำลังวิเคราะห์", string.format(
+            "กำลังค้นหาความลึก Depth %d / %d\nเวลาคิดสูงสุด 0.5 วินาที\nระบบจะเก็บผลจาก Depth ล่าสุดที่วิเคราะห์สำเร็จ",
+            d, maxDepth
+        ))
         local okS, s = pcall(function() return search:rootScores(d) end)
         if not okS or type(s) ~= "table" or #s == 0 then break end
         scores = s
         completedDepth = d
-        if #s >= 2 then
+        local progressMove = "ยังไม่มีข้อมูลหมาก"
+        if s[1] and s[1].move ~= nil then
+            local okMove, moveText = pcall(function() return position:moveToUci(s[1].move) end)
+            if okMove and type(moveText) == "string" then progressMove = moveText end
+        end
+        setAnalysisDisplay("กำลังวิเคราะห์", string.format(
+            "Depth ที่สำเร็จล่าสุด: %d / %d\nหมากนำในรอบนี้: %s\nคะแนนเอนจิน: %s\nกำลังค้นหาความลึกถัดไป...",
+            completedDepth, maxDepth, progressMove, formatEngineScore(s[1] and s[1].score)
+        ))
+        if #s >= 3 then
             multiScores = s
             multiDepth = d
         end
         if search.stop then break end
     end
  
-    if type(multiScores) == "table" and #multiScores >= 2 then
+    if type(multiScores) == "table" and #multiScores >= 3 then
         scores = multiScores
         completedDepth = multiDepth
     end
@@ -692,7 +751,7 @@ analyzeVortexBot = function(fen, depth, token)
     local moves = {}
     local seen = {}
     for i = 1, #scores do
-        if #moves >= 2 then break end
+        if #moves >= 3 then break end
         local uci = position:moveToUci(scores[i].move)
         if type(uci) == "string" and uci ~= "" and not seen[uci] then
             seen[uci] = true
@@ -708,6 +767,15 @@ analyzeVortexBot = function(fen, depth, token)
     if #moves == 0 then
         return moves
     end
+    local secondLine = "ไม่มีตัวเลือกอันดับสอง"
+    if moves[2] then
+        secondLine = string.format("อันดับ 2: %s | คะแนนเอนจิน: %s", moves[2].uci, formatEngineScore(moves[2].score))
+    end
+    local thirdLine = moves[3] and string.format("อันดับ 3: %s | คะแนนเอนจิน: %s", moves[3].uci, formatEngineScore(moves[3].score)) or "ไม่มีข้อมูลอันดับ 3"
+    setAnalysisDisplay("วิเคราะห์เสร็จแล้ว", string.format(
+        "Depth ที่สำเร็จ: %d / %d\nอันดับ 1: %s | คะแนนเอนจิน: %s\n%s\n%s\nลูกศรแดงเตือนตัวเลือกอันดับ 3 เมื่อคะแนนตามหลังอันดับ 1 อย่างน้อย 1.00 แต้ม",
+        completedDepth, maxDepth, moves[1].uci, formatEngineScore(moves[1].score), secondLine, thirdLine
+    ))
     return moves
 end
  
@@ -721,7 +789,7 @@ analyzeChessApi = function(fen, token)
         fen = fen,
         depth = math.clamp(math.floor(state.depth), 1, 40),
         maxThinkingTime = 100,
-        variants = 2
+        variants = 3
     })
  
     local response
@@ -770,11 +838,17 @@ analyzeChessApi = function(fen, token)
             alt = string.gsub(alt, "%s+$", "")
             if alt ~= data.move and string.match(alt, "^[a-h][1-8][a-h][1-8][qrbn]?$") then
                 table.insert(moves, { uci = alt, score = 0, depth = 0, source = "chess api" })
-                if #moves >= 2 then break end
+                if #moves >= 3 then break end
             end
         end
     end
  
+    local apiDepth = tonumber(data.depth) or 0
+    local secondLine = moves[2] and ("อันดับ 2: " .. moves[2].uci .. " (API ไม่ได้ส่งคะแนนแยกมา)") or "ไม่มีข้อมูลตัวเลือกอันดับสองจาก API"
+    setAnalysisDisplay("ได้รับผลจาก Chess API แล้ว", string.format(
+        "Depth ที่ API รายงาน: %d\nอันดับ 1: %s | คะแนนเอนจิน: %s\n%s\nใช้หมากอันดับ 1 ตามผลที่ API ส่งกลับมา",
+        apiDepth, moves[1].uci, formatEngineScore(moves[1].score), secondLine
+    ))
     return moves
 end
  
@@ -851,6 +925,7 @@ runAnalysis = function(app, session, fen, isForAutoplay)
         if not ok then
             state.lastFailFen = fen
             state.lastAutoFen = fen
+            setAnalysisDisplay("วิเคราะห์ไม่สำเร็จ", "เอนจินไม่สามารถส่งผลวิเคราะห์ได้ ลองตรวจสอบการเชื่อมต่อหรือเลือกเอนจินอื่น")
             return
         end
  
@@ -858,9 +933,11 @@ runAnalysis = function(app, session, fen, isForAutoplay)
             if not moves or #moves == 0 then
                 state.best = nil
                 state.secondBest = nil
+                state.thirdBest = nil
                 state.lastFailFen = fen
                 state.lastAutoFen = fen
                 clearArrows(app)
+                setAnalysisDisplay("ไม่พบผลวิเคราะห์", "ยังไม่มีข้อมูลหมากที่สามารถนำไปใช้ได้")
                 return
             end
  
@@ -869,13 +946,14 @@ runAnalysis = function(app, session, fen, isForAutoplay)
             end
  
             state.lastFailFen = nil
-            state.best = { session = session, fen = fen, uci = moves[1].uci }
+            state.best = { session = session, fen = fen, uci = moves[1].uci, score = moves[1].score }
             if moves[2] then
-                state.secondBest = { session = session, fen = fen, uci = moves[2].uci }
+                state.secondBest = { session = session, fen = fen, uci = moves[2].uci, score = moves[2].score }
             else
                 state.secondBest = nil
                 clearSecondArrow(app)
             end
+            state.thirdBest = moves[3] and { session = session, fen = fen, uci = moves[3].uci, score = moves[3].score } or nil
  
             local myTurn = isMyTurn(session)
  
@@ -885,6 +963,13 @@ runAnalysis = function(app, session, fen, isForAutoplay)
                 end
                 if state.showSecond and state.secondBest then
                     drawArrow(app, "second_best_arrow", state.secondBest.uci, highlight_blue)
+                end
+                if state.showRisk and state.thirdBest and moves[1] and moves[3]
+                    and moves[1].source == "vortex bot" and moves[3].source == "vortex bot"
+                    and ((tonumber(moves[1].score) or 0) - (tonumber(moves[3].score) or 0) >= 100) then
+                    drawArrow(app, "risk_arrow", state.thirdBest.uci, highlight_red)
+                else
+                    clearRiskArrow(app)
                 end
  
                 task.wait(state.playDelay)
@@ -899,7 +984,8 @@ runAnalysis = function(app, session, fen, isForAutoplay)
                     chosen = state.best.uci
                 end
  
-                sendUciMove(app, session, fen, chosen)
+                local moved = sendUciMove(app, session, fen, chosen)
+                setAnalysisDisplay("เลือกหมากแล้ว", "เอนจินเลือกเดิน: " .. chosen .. (moved and "\nส่งคำสั่งเดินหมากแล้ว" or "\nส่งคำสั่งเดินหมากไม่สำเร็จ"))
                 state.lastAutoFen = fen
             elseif myTurn then
                 if state.showBest then
@@ -907,6 +993,13 @@ runAnalysis = function(app, session, fen, isForAutoplay)
                 end
                 if state.showSecond and state.secondBest then
                     drawArrow(app, "second_best_arrow", state.secondBest.uci, highlight_blue)
+                end
+                if state.showRisk and state.thirdBest and moves[1] and moves[3]
+                    and moves[1].source == "vortex bot" and moves[3].source == "vortex bot"
+                    and ((tonumber(moves[1].score) or 0) - (tonumber(moves[3].score) or 0) >= 100) then
+                    drawArrow(app, "risk_arrow", state.thirdBest.uci, highlight_red)
+                else
+                    clearRiskArrow(app)
                 end
                 state.lastAutoFen = fen
             end
@@ -924,7 +1017,7 @@ startWorker = function()
     state.workerRunning = true
  
     task.spawn(function()
-        while not state.destroyed and (state.autoPlay or state.showBest or state.showSecond) do
+        while not state.destroyed and (state.autoPlay or state.showBest or state.showSecond or state.showRisk) do
             local ok, err = pcall(function()
                 if state.analysisBusy and os.clock() - state.analysisStartedAt > 20 then
                     state.analysisBusy = false
@@ -941,6 +1034,7 @@ startWorker = function()
                             state.lastFailFen = nil
                             state.best = nil
                             state.secondBest = nil
+                            state.thirdBest = nil
                             clearArrows(app)
                         end
  
@@ -959,6 +1053,16 @@ startWorker = function()
                                 clearSecondArrow(app)
                             end
                         end
+                        if state.showRisk then
+                            local bestScore = state.best and state.best.score
+                            local riskScore = state.thirdBest and state.thirdBest.score
+                            if state.thirdBest and state.thirdBest.session == session and state.thirdBest.fen == fen
+                                and bestScore and riskScore and (bestScore - riskScore >= 100) then
+                                drawArrow(app, "risk_arrow", state.thirdBest.uci, highlight_red)
+                            else
+                                clearRiskArrow(app)
+                            end
+                        end
  
                         if fen then
                             local myTurn = isMyTurn(session)
@@ -970,7 +1074,7 @@ startWorker = function()
                                 and not moveBlockReason(session)
                             local needsPlay = canPlay and state.lastAutoFen ~= fen
                                 and state.lastFailFen ~= fen
-                            local canShowArrow = (state.showBest or state.showSecond)
+                            local canShowArrow = (state.showBest or state.showSecond or state.showRisk)
                                 and myTurn and not state.autoPlay
                             local needsAnalyzeForArrow = canShowArrow and not hasCached
                                 and state.lastFailFen ~= fen
@@ -994,7 +1098,7 @@ startWorker = function()
         end
  
         state.workerRunning = false
-        if not state.destroyed and (state.autoPlay or state.showBest or state.showSecond) then
+        if not state.destroyed and (state.autoPlay or state.showBest or state.showSecond or state.showRisk) then
             startWorker()
         end
     end)
