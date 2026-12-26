@@ -1,573 +1,1007 @@
--- =========================================================================
--- ROCHESS BOSS 2800 SLAYER v4 (ULTRA-FAST ASYNC RACE + BUILT-IN LUAU ENGINE)
--- แก้ปัญหาค้างหน้า "กำลังคำนวณสดผ่าน SF17 NNUE..." ด้วยระบบยิงแข่งพร้อมกัน (Race) + เอนจินในเครื่อง
--- =========================================================================
-
-local Players = game:GetService("Players")
-local HttpService = game:GetService("HttpService")
-local CoreGui = game:GetService("CoreGui")
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-
-if CoreGui:FindFirstChild("RoChessBossSlayer") then
-    CoreGui.RoChessBossSlayer:Destroy()
+-- made by yua, yes im finna upload more
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local httpService = game:GetService("HttpService")
+ 
+local chess = replicatedStorage:WaitForChild("Chess", 15)
+if not chess then
+    error("ReplicatedStorage.Chess wasn't found")
 end
-
--- =========================================================================
--- 1. การตั้งค่าหลัก (CONFIG)
--- =========================================================================
-local Config = {
-    Enabled = true,
-    ShowBestMove = true,
-    ShowPV = true,
-    PlayAsBlack = false, -- ในภาพคุณอยู่ด้านล่าง (หมากขาว) ให้ปิด [OFF] ไว้ครับ
-    BestColor = Color3.fromRGB(0, 255, 128), -- สีเขียว Neon
-    AltColor = Color3.fromRGB(255, 200, 0),  -- สีทอง
-    PVColor = Color3.fromRGB(0, 175, 255),   -- สีฟ้า
-    LineThickness = 5
+ 
+local engine = require(chess:WaitForChild("Engine"))
+local bot = require(chess:WaitForChild("Bot"))
+ 
+if type(loadstring) ~= "function" then
+    error("get a better executor that supports game:HttpGet")
+end
+ 
+local windUI
+local loaded, loadError = pcall(function()
+    windUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+ 
+if not loaded or not windUI then
+    error("wind ui coundt load: " .. tostring(loadError))
+end
+ 
+local config_dir = "configs_yse"
+local meta_file = "bestconfig.json"
+ 
+local highlight_green = Color3.fromRGB(50, 205, 50)
+local highlight_blue  = Color3.fromRGB(30, 144, 255)
+local promotion_types = { q = 5, r = 4, b = 3, n = 2 }
+ 
+local state = {
+    autoPlay = false,
+    model = "vortex bot",
+    playDelay = 0.35,
+    depth = 12,
+    autoPlayChoice = "first best",
+    showBest = false,
+    showSecond = false,
+    autoloadConfig = false,
+    currentConfig = "",
+    controller = nil,
+    lastScan = 0,
+    scanError = nil,
+    workerRunning = false,
+    destroyed = false,
+    analysisBusy = false,
+    analysisStartedAt = 0,
+    analysisToken = 0,
+    currentSession = nil,
+    lastAutoFen = nil,
+    lastFailFen = nil,
+    best = nil,
+    secondBest = nil
 }
-
-local State = {
-    BoardFrame = nil,
-    LastSignature = "",
-    CalcTicket = 0 -- ใช้ยกเลิกคำสั่งเก่าทันทีเมื่อมีตาเดินใหม่
-}
-
--- =========================================================================
--- 2. ค้นหากระดาน 2D UI และจับคู่พิกัดช่อง (a1 - h8)
--- =========================================================================
-local function FindChessBoardUI()
-    local bestCandidate = nil
-    local maxArea = 0
-    for _, gui in ipairs(PlayerGui:GetDescendants()) do
-        if gui:IsA("GuiObject") and gui.Visible then
-            local size = gui.AbsoluteSize
-            local pos = gui.AbsolutePosition
-            if size.X > 200 and math.abs(size.X - size.Y) < 12 and pos.X > (workspace.CurrentCamera.ViewportSize.X * 0.35) then
-                local area = size.X * size.Y
-                if area > maxArea then
-                    maxArea = area
-                    bestCandidate = gui
+ 
+local ui = {}
+ 
+local function notify(title, content, icon)
+    windUI:Notify({ Title = title, Content = content, Icon = icon or "info", Duration = 3 })
+end
+ 
+local function ensureDir()
+    if type(makefolder) == "function" and type(isfolder) == "function" then
+        if not isfolder(config_dir) then
+            makefolder(config_dir)
+        end
+    end
+end
+ 
+local function listConfigs()
+    ensureDir()
+    local list = {}
+    if type(listfiles) == "function" then
+        local files = listfiles(config_dir)
+        if type(files) == "table" then
+            for _, f in ipairs(files) do
+                local name = string.match(f, "[^/\\]+$")
+                if name then
+                    name = string.match(name, "^(.+)%.json$")
+                    if name and name ~= "" then
+                        table.insert(list, name)
+                    end
                 end
             end
         end
     end
-    return bestCandidate
+    table.sort(list)
+    return list
 end
-
-local function GetSquareScreenCenter(sqName)
-    local board = State.BoardFrame
-    if not board or not board.Parent then
-        board = FindChessBoardUI()
-        State.BoardFrame = board
+ 
+local function saveConfig(name, data)
+    ensureDir()
+    if type(writefile) ~= "function" then return false end
+    local path = config_dir .. "/" .. name .. ".json"
+    writefile(path, httpService:JSONEncode(data))
+    return true
+end
+ 
+local function loadConfig(name)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+    local path = config_dir .. "/" .. name .. ".json"
+    if not isfile(path) then return nil end
+    local content = readfile(path)
+    if type(content) ~= "string" then return nil end
+    local okDec, data = pcall(function() return httpService:JSONDecode(content) end)
+    if not okDec or type(data) ~= "table" then return nil end
+    return data
+end
+ 
+local function deleteConfig(name)
+    if type(delfile) == "function" then
+        delfile(config_dir .. "/" .. name .. ".json")
     end
-    if not board then return nil end
-
-    local file = string.byte(sqName:lower(), 1, 1) - string.byte("a")
-    local rank = tonumber(string.sub(sqName, 2, 2)) - 1
-    if not file or not rank then return nil end
-
-    local col = Config.PlayAsBlack and (7 - file) or file
-    local row = Config.PlayAsBlack and rank or (7 - rank)
-
-    local sqW = board.AbsoluteSize.X / 8
-    local sqH = board.AbsoluteSize.Y / 8
-
-    local centerX = board.AbsolutePosition.X + (col + 0.5) * sqW
-    local centerY = board.AbsolutePosition.Y + (row + 0.5) * sqH
-    return Vector2.new(centerX, centerY)
 end
-
--- =========================================================================
--- 3. ระบบจำลองกระดานหมากรุกในตัว (BUILT-IN CHESS BOARD & SAN PARSER)
--- แปลง "1. e4 c5" เป็น FEN ภายใน 0.001 วินาที โดยไม่ต้องรอเว็บนอก!
--- =========================================================================
-local InternalChess = {}
-
-function InternalChess.NewBoard()
-    local b = {
-        grid = {},
-        turn = "w",
-        ep = "-"
+ 
+local function saveMeta()
+    if type(writefile) ~= "function" then return end
+    local meta = {
+        autoloadConfig = state.autoloadConfig,
+        currentConfig = state.currentConfig
     }
-    local backWhite = {"R", "N", "B", "Q", "K", "B", "N", "R"}
-    local backBlack = {"r", "n", "b", "q", "k", "b", "n", "r"}
-    for r = 1, 8 do b.grid[r] = {} end
-    for f = 1, 8 do
-        b.grid[1][f] = backWhite[f]
-        b.grid[2][f] = "P"
-        b.grid[7][f] = "p"
-        b.grid[8][f] = backBlack[f]
-    end
-    return b
+    writefile(meta_file, httpService:JSONEncode(meta))
 end
-
-function InternalChess.ToFEN(b)
-    local rows = {}
-    for r = 8, 1, -1 do
-        local s = ""
-        local emp = 0
-        for f = 1, 8 do
-            local p = b.grid[r][f]
-            if p then
-                if emp > 0 then s ..= tostring(emp); emp = 0 end
-                s ..= p
-            else
-                emp += 1
-            end
+ 
+local function loadMeta()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+    if not isfile(meta_file) then return end
+    local content = readfile(meta_file)
+    if type(content) ~= "string" then return end
+    local okDec, data = pcall(function() return httpService:JSONDecode(content) end)
+    if not okDec or type(data) ~= "table" then return end
+    if type(data.autoloadConfig) == "boolean" then state.autoloadConfig = data.autoloadConfig end
+    if type(data.currentConfig) == "string" then state.currentConfig = data.currentConfig end
+end
+ 
+local function applyConfigData(data)
+    if type(data) ~= "table" then return end
+    if type(data.autoPlay) == "boolean" then state.autoPlay = data.autoPlay end
+    if type(data.model) == "string" then state.model = data.model:lower() end
+    if type(data.autoPlayChoice) == "string" then state.autoPlayChoice = data.autoPlayChoice:lower() end
+    if type(data.playDelay) == "number" then state.playDelay = math.clamp(data.playDelay, 0.1, 2) end
+    if type(data.depth) == "number" then state.depth = math.clamp(math.floor(data.depth), 4, 40) end
+    if type(data.showBest) == "boolean" then state.showBest = data.showBest end
+    if type(data.showSecond) == "boolean" then state.showSecond = data.showSecond end
+end
+ 
+local function getCurrentConfigData()
+    return {
+        autoPlay = state.autoPlay,
+        model = state.model,
+        playDelay = state.playDelay,
+        depth = state.depth,
+        autoPlayChoice = state.autoPlayChoice,
+        showBest = state.showBest,
+        showSecond = state.showSecond
+    }
+end
+ 
+local function setControl(component, value)
+    if not component then return end
+    component:Set(value)
+    component:SetValue(value)
+end
+ 
+local function refreshDropdown(component, values, currentValue)
+    if not component then return end
+    component:Refresh(values, true)
+    if currentValue ~= nil then
+        component:Set(currentValue)
+    end
+end
+ 
+ 
+local invalidateAnalysis, isController, getUpvalueValues, findController, getPosition, currentFen, isMyTurn, moveBlockReason, clearArrows, clearBestArrow, clearSecondArrow, isArrowIntact, drawArrow, analyzeVortexBot, analyzeChessApi, analyzePosition, sendUciMove, startWorker, runAnalysis, setAutoPlay
+ 
+loadMeta()
+if state.autoloadConfig and state.currentConfig ~= "" then
+    local data = loadConfig(state.currentConfig)
+    if data then applyConfigData(data) end
+end
+state.model = state.model:lower()
+if state.model == "lichess" then state.model = "chess api" end
+ 
+local Window = windUI:CreateWindow({
+    Title = "rochess - made by yua",
+    Author = "@youtubeyua yes im finna upload more",
+    Icon = "circle-star",
+    Folder = "rochessyuaconfigthinglol",
+    Size = UDim2.fromOffset(590, 500),
+    MinSize = Vector2.new(500, 400),
+    Theme = "Dark",
+    Resizable = true,
+    HideSearchBar = false,
+    ScrollBarEnabled = true
+})
+ 
+pcall(function()
+    Window:SetToggleKey(Enum.KeyCode.K)
+end)
+ 
+local VortexTab = Window:Tab({ Title = "main", Icon = "cpu" })
+local ClosetTab = Window:Tab({ Title = "visuals", Icon = "shirt" })
+local SettingsTab = Window:Tab({ Title = "settings", Icon = "settings" })
+ 
+local VortexSection = VortexTab:Section({ Title = "stockfish", Box = true, Opened = true })
+local ClosetSection = ClosetTab:Section({ Title = "visuals", Box = true, Opened = true })
+local ConfigsSection = SettingsTab:Section({ Title = "config options", Box = true, Opened = true })
+local AutoSection = SettingsTab:Section({ Title = "auto load", Box = true, Opened = true })
+ 
+ui.autoPlayToggle = VortexSection:Toggle({
+    Title = "auto move",
+    Desc = "let bots play (lowk blatant)",
+    Value = state.autoPlay,
+    Callback = function(value)
+        setAutoPlay(value)
+    end
+})
+ 
+ 
+setAutoPlay = function(value)
+    if state.autoPlay == value then return end
+    state.autoPlay = value
+    if value then
+        state.lastAutoFen = nil
+        startWorker()
+        notify("auto move", "toggled", "play")
+    else
+        notify("auto move", "untoggled", "circle-stop")
+    end
+end
+ 
+ui.autoPlayKeybind = VortexSection:Keybind({
+    Title = "auto move keybind",
+    Desc = "keybind 4 automove",
+    Value = Enum.KeyCode.J,
+    Callback = function()
+        local newValue = not state.autoPlay
+        -- :Set first in its own pcall so the toggle visually flips AND fires its
+        -- callback (which calls setAutoPlay). Separate pcall from :SetValue so
+        -- if one method is missing on this WindUI fork the other still runs.
+        pcall(function() ui.autoPlayToggle:Set(newValue) end)
+        pcall(function() ui.autoPlayToggle:SetValue(newValue) end)
+        -- if :Set didn't fire the callback (or errored), state.autoPlay is still
+        -- the old value â€” fall back to calling setAutoPlay directly.
+        if state.autoPlay ~= newValue then
+            setAutoPlay(newValue)
         end
-        if emp > 0 then s ..= tostring(emp) end
-        table.insert(rows, s)
     end
-    return table.concat(rows, "/") .. " " .. b.turn .. " KQkq " .. b.ep .. " 0 1"
+})
+ 
+ui.modelDropdown = VortexSection:Dropdown({
+    Title = "stockfish options",
+    Desc = "pick the bot",
+    Values = { "vortex bot", "chess api" },
+    Value = state.model,
+    Callback = function(value)
+        state.model = value
+        invalidateAnalysis(true)
+        clearArrows()
+        notify("model changed", "using " .. value, "cpu")
+    end
+})
+ 
+ui.moveDelaySlider = VortexSection:Slider({
+    Title = "move delay",
+    Desc = "the delay for autoplay",
+    Step = 0.05,
+    Value = { Min = 0.1, Max = 2, Default = state.playDelay },
+    Callback = function(value)
+        state.playDelay = math.clamp(tonumber(value) or 0.35, 0.1, 2)
+    end
+})
+ 
+ui.depthSlider = VortexSection:Slider({
+    Title = "thinking depth",
+    Desc = "higher = stronger might delay the bots tho",
+    Step = 1,
+    Value = { Min = 4, Max = 40, Default = state.depth },
+    Callback = function(value)
+        state.depth = math.clamp(math.floor(tonumber(value) or 12), 4, 24)
+        invalidateAnalysis(true)
+        clearArrows()
+    end
+})
+ 
+ui.autoPlayDropdown = VortexSection:Dropdown({
+    Title = "auto play",
+    Desc = "what move autoplay plays",
+    Values = { "first best", "second best" },
+    Value = state.autoPlayChoice,
+    Callback = function(value)
+        state.autoPlayChoice = value
+        state.lastAutoFen = nil
+        notify("auto play", value, "move")
+    end
+})
+ 
+ui.showBestToggle = ClosetSection:Toggle({
+    Title = "show best move",
+    Desc = "show best move (green)",
+    Value = state.showBest,
+    Callback = function(value)
+        state.showBest = value
+        local app = state.controller
+        if not value then
+            clearBestArrow(app)
+        end
+        if value and not state.workerRunning then
+            startWorker()
+        end
+    end
+})
+ 
+ui.showSecondToggle = ClosetSection:Toggle({
+    Title = "show second best move",
+    Desc = "shows second best move (blue)",
+    Value = state.showSecond,
+    Callback = function(value)
+        state.showSecond = value
+        local app = state.controller
+        if not value then
+            clearSecondArrow(app)
+        end
+        if value and not state.workerRunning then
+            startWorker()
+        end
+    end
+})
+ 
+local configNameInput = ""
+ui.chooseConfigDropdown = nil
+ 
+ConfigsSection:Input({
+    Title = "name config",
+    Desc = "name for new config.",
+    Value = "",
+    InputIcon = "pen",
+    Type = "Input",
+    Placeholder = "legit-config",
+    Callback = function(value)
+        configNameInput = tostring(value or "")
+    end
+})
+ 
+ConfigsSection:Button({
+    Title = "create config",
+    Icon = "file-plus",
+    Callback = function()
+        local name = configNameInput
+        if name == "" then
+            notify("no name", "choose a name", "circle-alert")
+            return
+        end
+        if saveConfig(name, getCurrentConfigData()) then
+            state.currentConfig = name
+            saveMeta()
+            notify("config created", name, "check")
+            refreshDropdown(ui.chooseConfigDropdown, listConfigs(), name)
+        else
+            notify("uh oh", "creating the fig failed", "circle-alert")
+        end
+    end
+})
+ 
+ui.chooseConfigDropdown = ConfigsSection:Dropdown({
+    Title = "choose config",
+    Desc = "choose ur config ",
+    Values = listConfigs(),
+    Value = state.currentConfig,
+    Callback = function(value)
+        state.currentConfig = value
+        local data = loadConfig(value)
+        if data then
+            applyConfigData(data)
+            setControl(ui.autoPlayToggle, state.autoPlay)
+            setControl(ui.modelDropdown, state.model)
+            setControl(ui.moveDelaySlider, state.playDelay)
+            setControl(ui.depthSlider, state.depth)
+            setControl(ui.autoPlayDropdown, state.autoPlayChoice)
+            setControl(ui.showBestToggle, state.showBest)
+            setControl(ui.showSecondToggle, state.showSecond)
+            invalidateAnalysis(true)
+            clearArrows()
+            saveMeta()
+            if state.autoPlay or state.showBest or state.showSecond then
+                startWorker()
+            end
+            notify("config loaded", value, "check")
+        end
+    end
+})
+ 
+ConfigsSection:Button({
+    Title = "overwrite config",
+    Icon = "save",
+    Callback = function()
+        if state.currentConfig == "" then
+            notify("no config", "ru deadass?", "circle-alert")
+            return
+        end
+        if saveConfig(state.currentConfig, getCurrentConfigData()) then
+            notify("saved", state.currentConfig, "check")
+        else
+            notify("save failed", "yikes save failed", "circle-alert")
+        end
+    end
+})
+ 
+ConfigsSection:Button({
+    Title = "delete config",
+    Icon = "trash",
+    Callback = function()
+        if state.currentConfig == "" then
+            notify("no config", "hey smartass choose a cofing", "circle-alert")
+            return
+        end
+        deleteConfig(state.currentConfig)
+        local deleted = state.currentConfig
+        state.currentConfig = ""
+        saveMeta()
+        refreshDropdown(ui.chooseConfigDropdown, listConfigs(), "")
+        notify("config deleted", deleted, "check")
+    end
+})
+ 
+ui.autoloadConfigToggle = AutoSection:Toggle({
+    Title = "autoload config",
+    Desc = "it autoloads the config (no really?!)",
+    Value = state.autoloadConfig,
+    Callback = function(value)
+        state.autoloadConfig = value
+        saveMeta()
+        notify("autoload config", value and "on" or "off", value and "check" or "x")
+    end
+})
+ 
+notify("yessireyyy", "we ready", "check")
+ 
+invalidateAnalysis = function(clearSecondBest)
+    state.best = nil
+    if clearSecondBest then
+        state.secondBest = nil
+    end
+    state.lastAutoFen = nil
+    state.lastFailFen = nil
 end
-
-function InternalChess.ApplySAN(b, san)
-    san = san:gsub("[+#?!]", "")
-    local isWhite = (b.turn == "w")
-
-    if san == "O-O" then
-        local r = isWhite and 1 or 8
-        b.grid[r][7] = b.grid[r][5]; b.grid[r][5] = nil
-        b.grid[r][6] = b.grid[r][8]; b.grid[r][8] = nil
-        b.turn = isWhite and "b" or "w"; b.ep = "-"
-        return
-    elseif san == "O-O-O" then
-        local r = isWhite and 1 or 8
-        b.grid[r][3] = b.grid[r][5]; b.grid[r][5] = nil
-        b.grid[r][4] = b.grid[r][1]; b.grid[r][1] = nil
-        b.turn = isWhite and "b" or "w"; b.ep = "-"
-        return
+ 
+isController = function(value)
+    if type(value) ~= "table" then return false end
+    local board = value.board
+    if type(board) ~= "table" then return false end
+    if type(value.render) ~= "function"
+        or type(value.onBoardMove) ~= "function"
+        or type(value.setSession) ~= "function" then
+        return false
     end
-
-    local promo = string.match(san, "=([QRBN])")
-    san = san:gsub("=[QRBN]", "")
-
-    local dest = string.sub(san, -2)
-    local df = string.byte(dest, 1, 1) - 96
-    local dr = tonumber(string.sub(dest, 2, 2))
-    if not df or not dr or df < 1 or df > 8 or dr < 1 or dr > 8 then return end
-
-    local prefix = string.sub(san, 1, -3):gsub("x", "")
-    local pieceChar = "P"
-    if string.match(prefix, "^[KQRBN]") then
-        pieceChar = string.sub(prefix, 1, 1)
-        prefix = string.sub(prefix, 2)
+    return type(board.setTint) == "function" and type(board.setArrow) == "function"
+end
+ 
+getUpvalueValues = function(fn)
+    local values = {}
+    if type(debug) == "table" and type(debug.getupvalues) == "function" then
+        local ok, result = pcall(function() return debug.getupvalues(fn) end)
+        if ok and type(result) == "table" then
+            for _, v in pairs(result) do table.insert(values, v) end
+        end
     end
-    local targetPiece = isWhite and pieceChar or pieceChar:lower()
-
-    local hintFile = string.match(prefix, "([a-h])")
-    local hintRank = string.match(prefix, "([1-8])")
-
-    -- ค้นหาตัวหมากที่เดินไปยังช่องปลายทางได้ถูกต้องตามกฎ
-    local bestF, bestR = nil, nil
-    for r = 1, 8 do
-        for f = 1, 8 do
-            if b.grid[r][f] == targetPiece then
-                local okHint = true
-                if hintFile and (string.byte(hintFile) - 96) ~= f then okHint = false end
-                if hintRank and tonumber(hintRank) ~= r then okHint = false end
-
-                if okHint then
-                    local valid = false
-                    local diffF = df - f
-                    local diffR = dr - r
-                    local absF, absR = math.abs(diffF), math.abs(diffR)
-
-                    if pieceChar == "P" then
-                        local dir = isWhite and 1 or -1
-                        if diffF == 0 and diffR == dir and not b.grid[dr][df] then valid = true end
-                        if diffF == 0 and diffR == 2 * dir and r == (isWhite and 2 or 7) and not b.grid[dr][df] and not b.grid[r + dir][f] then valid = true end
-                        if absF == 1 and diffR == dir then valid = true end
-                    elseif pieceChar == "N" then
-                        if (absF == 1 and absR == 2) or (absF == 2 and absR == 1) then valid = true end
-                    elseif pieceChar == "K" then
-                        if absF <= 1 and absR <= 1 then valid = true end
-                    elseif pieceChar == "R" or pieceChar == "B" or pieceChar == "Q" then
-                        local isLine = (diffF == 0 or diffR == 0)
-                        local isDiag = (absF == absR)
-                        if (pieceChar == "R" and isLine) or (pieceChar == "B" and isDiag) or (pieceChar == "Q" and (isLine or isDiag)) then
-                            local stepF = diffF == 0 and 0 or (diffF > 0 and 1 or -1)
-                            local stepR = diffR == 0 and 0 or (diffR > 0 and 1 or -1)
-                            local cf, cr = f + stepF, r + stepR
-                            local blocked = false
-                            while cf ~= df or cr ~= dr do
-                                if b.grid[cr][cf] then blocked = true; break end
-                                cf += stepF; cr += stepR
-                            end
-                            if not blocked then valid = true end
-                        end
-                    end
-
-                    if valid then
-                        bestF, bestR = f, r
-                        break
-                    end
+    if #values == 0 and type(debug) == "table" and type(debug.getupvalue) == "function" then
+        for i = 1, 60 do
+            local ok, name, val = pcall(function() return debug.getupvalue(fn, i) end)
+            if not ok or name == nil then break end
+            table.insert(values, val ~= nil and val or name)
+        end
+    end
+    return values
+end
+ 
+findController = function(force)
+    if state.controller and isController(state.controller) then
+        return state.controller
+    end
+    if not force and os.clock() - state.lastScan < 1 then
+        return nil
+    end
+    state.lastScan = os.clock()
+    state.controller = nil
+    state.scanError = nil
+ 
+    if type(getgc) ~= "function" then
+        state.scanError = "executor doesnt expose getgc"
+        return nil
+    end
+ 
+    local objects = getgc(true)
+    if type(objects) ~= "table" then
+        objects = getgc()
+    end
+    if type(objects) ~= "table" then
+        return nil
+    end
+ 
+    for _, obj in pairs(objects) do
+        if isController(obj) then
+            state.controller = obj
+            return obj
+        end
+    end
+ 
+    for _, obj in pairs(objects) do
+        if type(obj) == "function" then
+            for _, upv in ipairs(getUpvalueValues(obj)) do
+                if isController(upv) then
+                    state.controller = upv
+                    return upv
                 end
             end
         end
-        if bestF then break end
     end
-
-    if bestF and bestR then
-        -- กรณี En Passant
-        if pieceChar == "P" and bestF ~= df and not b.grid[dr][df] then
-            b.grid[bestR][df] = nil
-        end
-        b.grid[bestR][bestF] = nil
-        b.grid[dr][df] = promo and (isWhite and promo or promo:lower()) or targetPiece
-        b.ep = "-"
-        if pieceChar == "P" and math.abs(dr - bestR) == 2 then
-            b.ep = string.char(96 + df) .. tostring((dr + bestR) / 2)
-        end
-    end
-
-    b.turn = isWhite and "b" or "w"
-end
-
--- =========================================================================
--- 4. ดึงข้อมูลกระดานทันทีแบบ 0ms (ZERO-LATENCY BOARD EXTRACTOR)
--- =========================================================================
-local function GetInstantFEN()
-    -- 1. ลองดึงจากหน่วยความจำของเกม (getgc) ก่อน
-    if type(getgc) == "function" then
-        for _, obj in ipairs(getgc(true)) do
-            if type(obj) == "table" then
-                local fenVal = rawget(obj, "fen") or rawget(obj, "FEN") or rawget(obj, "currentFen")
-                if type(fenVal) == "string" and string.find(fenVal, "/") and #fenVal > 15 then
-                    return fenVal
-                end
-            end
-        end
-    end
-
-    -- 2. อ่านรายการตาเดินทางซ้ายมือ ("e4", "c5", ...) แล้วจำลองกระดานในเครื่องทันที!
-    local labels = {}
-    for _, gui in ipairs(PlayerGui:GetDescendants()) do
-        if gui:IsA("TextLabel") and gui.Visible and gui.Text ~= "" then
-            local txt = gui.Text:gsub("^%s*(.-)%s*$", "%1")
-            if string.match(txt, "^([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8][=]?[QRBN]?[+#]?)$") or txt == "O-O" or txt == "O-O-O" then
-                if txt ~= "a1" and gui.AbsolutePosition.X < (workspace.CurrentCamera.ViewportSize.X * 0.48) then
-                    table.insert(labels, {Obj = gui, Text = txt})
-                end
-            end
-        end
-    end
-
-    table.sort(labels, function(a, b)
-        local ay, by = a.Obj.AbsolutePosition.Y, b.Obj.AbsolutePosition.Y
-        if math.abs(ay - by) > 8 then return ay < by end
-        return a.Obj.AbsolutePosition.X < b.Obj.AbsolutePosition.X
-    end)
-
-    if #labels > 0 then
-        local board = InternalChess.NewBoard()
-        for _, item in ipairs(labels) do
-            InternalChess.ApplySAN(board, item.Text)
-        end
-        return InternalChess.ToFEN(board)
-    end
-
-    -- 3. กรณีเพิ่งเริ่มเกม (ยังไม่มีตาเดิน) คืนค่า FEN เริ่มต้นทันที
-    return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-end
-
--- =========================================================================
--- 5. ระบบวาดลูกศร 2D OVERLAY ทับบนกระดาน
--- =========================================================================
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "RoChessBossSlayer"
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.ResetOnSpawn = false
-ScreenGui.Parent = CoreGui
-
-local OverlayFolder = Instance.new("Folder")
-OverlayFolder.Name = "Arrows"
-OverlayFolder.Parent = ScreenGui
-
-local function ClearArrows()
-    OverlayFolder:ClearAllChildren()
-end
-
-local function Draw2DArrow(fromSq, toSq, color, zOrder, transparency, scale)
-    local p1 = GetSquareScreenCenter(fromSq)
-    local p2 = GetSquareScreenCenter(toSq)
-    if not p1 or not p2 then return end
-
-    local diff = p2 - p1
-    local dist = diff.Magnitude
-    if dist < 5 then return end
-
-    local angle = math.deg(math.atan2(diff.Y, diff.X))
-    local thickness = Config.LineThickness * (scale or 1)
-    local headSize = 19 * (scale or 1)
-    local shaftLen = math.max(2, dist - (headSize * 0.55))
-
-    local line = Instance.new("Frame")
-    line.AnchorPoint = Vector2.new(0, 0.5)
-    line.Position = UDim2.new(0, p1.X, 0, p1.Y)
-    line.Size = UDim2.new(0, shaftLen, 0, thickness)
-    line.Rotation = angle
-    line.BackgroundColor3 = color
-    line.BackgroundTransparency = transparency or 0.08
-    line.BorderSizePixel = 0
-    line.ZIndex = zOrder or 10
-    line.Parent = OverlayFolder
-    Instance.new("UICorner", line).CornerRadius = UDim.new(1, 0)
-
-    local startDot = Instance.new("Frame")
-    startDot.AnchorPoint = Vector2.new(0.5, 0.5)
-    startDot.Position = UDim2.new(0, p1.X, 0, p1.Y)
-    startDot.Size = UDim2.new(0, thickness * 2.2, 0, thickness * 2.2)
-    startDot.BackgroundColor3 = color
-    startDot.BackgroundTransparency = transparency or 0.08
-    startDot.BorderSizePixel = 0
-    startDot.ZIndex = zOrder or 10
-    startDot.Parent = OverlayFolder
-    Instance.new("UICorner", startDot).CornerRadius = UDim.new(1, 0)
-
-    local head = Instance.new("TextLabel")
-    head.AnchorPoint = Vector2.new(0.5, 0.5)
-    head.Position = UDim2.new(0, p2.X, 0, p2.Y)
-    head.Size = UDim2.new(0, headSize * 1.6, 0, headSize * 1.6)
-    head.BackgroundTransparency = 1
-    head.Text = "➤"
-    head.TextColor3 = color
-    head.TextTransparency = transparency or 0.05
-    head.Font = Enum.Font.GothamBlack
-    head.TextSize = math.floor(headSize + 5)
-    head.Rotation = angle
-    head.ZIndex = zOrder or 10
-    head.Parent = OverlayFolder
-end
-
--- =========================================================================
--- 6. หน้าต่างควบคุมสำหรับสู้บอส 2800 (TURBO MAX HUD)
--- =========================================================================
-local Panel = Instance.new("Frame")
-Panel.Size = UDim2.new(0, 225, 0, 250)
-Panel.Position = UDim2.new(0.02, 0, 0.22, 0)
-Panel.BackgroundColor3 = Color3.fromRGB(16, 18, 25)
-Panel.Active = true
-Panel.Draggable = true
-Panel.Parent = ScreenGui
-Instance.new("UICorner", Panel).CornerRadius = UDim.new(0, 10)
-
-local Stroke = Instance.new("UIStroke", Panel)
-Stroke.Color = Config.BestColor
-Stroke.Thickness = 1.5
-
-local Header = Instance.new("TextLabel")
-Header.Size = UDim2.new(1, 0, 0, 32)
-Header.BackgroundColor3 = Color3.fromRGB(26, 30, 42)
-Header.Text = "⚡ TURBO MAX ENGINE 3600+"
-Header.TextColor3 = Config.BestColor
-Header.Font = Enum.Font.GothamBold
-Header.TextSize = 13
-Header.Parent = Panel
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 10)
-
-local InfoLabel = Instance.new("TextLabel")
-InfoLabel.Size = UDim2.new(1, -16, 0, 52)
-InfoLabel.Position = UDim2.new(0, 8, 0, 36)
-InfoLabel.BackgroundTransparency = 1
-InfoLabel.Text = "สถานะ: พร้อมยิงคำนวณความเร็วสูง\nตาเดิน: รอเริ่มกระดาน..."
-InfoLabel.TextColor3 = Color3.fromRGB(240, 240, 240)
-InfoLabel.Font = Enum.Font.GothamSemibold
-InfoLabel.TextSize = 11
-InfoLabel.TextXAlignment = Enum.TextXAlignment.Left
-InfoLabel.TextYAlignment = Enum.TextYAlignment.Top
-InfoLabel.Parent = Panel
-
-local function AddButton(text, y, defaultVal, onToggle)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 30)
-    btn.Position = UDim2.new(0, 8, 0, y)
-    btn.BackgroundColor3 = defaultVal and Color3.fromRGB(0, 175, 90) or Color3.fromRGB(45, 50, 62)
-    btn.Text = text .. (defaultVal and " [ON]" or " [OFF]")
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 11
-    btn.Parent = Panel
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-    local active = defaultVal
-    btn.MouseButton1Click:Connect(function()
-        active = not active
-        btn.BackgroundColor3 = active and Color3.fromRGB(0, 175, 90) or Color3.fromRGB(45, 50, 62)
-        btn.Text = text .. (active and " [ON]" or " [OFF]")
-        onToggle(active)
-    end)
-end
-
-AddButton("เปิดใช้งาน Turbo Engine", 94, Config.Enabled, function(v)
-    Config.Enabled = v
-    if not v then ClearArrows() end
-end)
-
-AddButton("แสดงเส้นโต้ตอบ PV (ฟ้า)", 130, Config.ShowPV, function(v)
-    Config.ShowPV = v
-end)
-
-AddButton("ฉันเล่นหมากดำ (Flip)", 166, Config.PlayAsBlack, function(v)
-    Config.PlayAsBlack = v
-    State.LastSignature = ""
-end)
-
-local ForceBtn = Instance.new("TextButton")
-ForceBtn.Size = UDim2.new(1, -16, 0, 34)
-ForceBtn.Position = UDim2.new(0, 8, 0, 204)
-ForceBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 70)
-ForceBtn.Text = "⚡ คำนวณทันที (Turbo Race)"
-ForceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-ForceBtn.Font = Enum.Font.GothamBold
-ForceBtn.TextSize = 11
-ForceBtn.Parent = Panel
-Instance.new("UICorner", ForceBtn).CornerRadius = UDim.new(0, 6)
-
--- =========================================================================
--- 7. ระบบยิงแข่ง 3 เซิร์ฟเวอร์พร้อมกัน (PARALLEL ENGINE RACE - 0.3s RESPONSE)
--- =========================================================================
-local function FastHttpGet(url)
-    local ok, res = pcall(function() return game:HttpGet(url) end)
-    if ok and res and res ~= "" then return res end
-    local reqFn = request or http_request or (syn and syn.request)
-    if reqFn then
-        local rOk, rRes = pcall(reqFn, {Url = url, Method = "GET"})
-        if rOk and rRes and rRes.Body then return rRes.Body end
-    end
+ 
     return nil
 end
-
-local function RenderResult(ticket, result)
-    if ticket ~= State.CalcTicket then return end
-    ClearArrows()
-
-    local fromSq = string.sub(result.BestMove, 1, 2)
-    local toSq = string.sub(result.BestMove, 3, 4)
-
-    InfoLabel.Text = string.format("⚡ %s\n✅ เดิน: %s ➔ %s  |  Eval: %s", result.Engine, fromSq:upper(), toSq:upper(), result.Eval)
-
-    if Config.ShowBestMove and result.AltMove and #result.AltMove >= 4 then
-        Draw2DArrow(string.sub(result.AltMove, 1, 2), string.sub(result.AltMove, 3, 4), Config.AltColor, 8, 0.55, 0.75)
+ 
+getPosition = function(app)
+    if not app then
+        return nil, nil
     end
-
-    if Config.ShowPV and result.ReplyMove and #result.ReplyMove >= 4 then
-        Draw2DArrow(string.sub(result.ReplyMove, 1, 2), string.sub(result.ReplyMove, 3, 4), Config.PVColor, 9, 0.4, 0.75)
+    local session = app.session
+    if type(session) ~= "table" then
+        return nil, nil
     end
-
-    if Config.ShowBestMove then
-        Draw2DArrow(fromSq, toSq, Config.BestColor, 11, 0.05, 1.05)
+    if type(session.engine) ~= "table" or type(session.engine.getFen) ~= "function" then
+        return session, nil
     end
+    local fen = session.engine:getFen()
+    if type(fen) ~= "string" or fen == "" then
+        return session, nil
+    end
+    return session, fen, nil
 end
-
-local function RunTurboRace(fen)
-    State.CalcTicket += 1
-    local myTicket = State.CalcTicket
-    local answered = false
-    local startTime = tick()
-
-    InfoLabel.Text = "⚡ กำลังยิงแข่ง 3 เซิร์ฟเวอร์พร้อมกัน...\nความเร็ว: Turbo Async Mode"
-
-    -- สายที่ 1: Lichess Cloud Eval (Depth 40-65+ ตอบกลับใน 0.2 วินาที)
-    task.spawn(function()
-        local url = string.format("https://lichess.org/api/cloud-eval?fen=%s&multiPv=2", HttpService:UrlEncode(fen))
-        local body = FastHttpGet(url)
-        if body and not answered and myTicket == State.CalcTicket then
-            local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-            if ok and data and data.pvs and #data.pvs > 0 then
-                answered = true
-                local moves = string.split(data.pvs[1].moves or "", " ")
-                local alt = data.pvs[2] and string.split(data.pvs[2].moves or "", " ")[1] or nil
-                local ev = data.pvs[1].mate and ("M" .. tostring(data.pvs[1].mate)) or string.format("%.2f", (tonumber(data.pvs[1].cp) or 0) / 100)
-                RenderResult(myTicket, {
-                    Engine = string.format("Lichess D%s (%.2fs)", tostring(data.depth or 50), tick() - startTime),
-                    BestMove = moves[1],
-                    ReplyMove = moves[2],
-                    AltMove = alt,
-                    Eval = ev
-                })
-            end
+ 
+currentFen = function(session)
+    if not session or type(session.engine) ~= "table" then return nil end
+    local fen = session.engine:getFen()
+    if type(fen) == "string" then return fen end
+    return nil
+end
+ 
+isMyTurn = function(session)
+    if not session then return false end
+    if type(session.isMyTurn) == "function" then
+        local r = session:isMyTurn()
+        if type(r) == "boolean" then return r end
+    end
+    local fen = currentFen(session)
+    local side = fen and string.match(fen, "^[^ ]+%s+([wb])")
+    local sideValue = side == "w" and 1 or side == "b" and -1 or nil
+    return sideValue ~= nil and session.myColor ~= nil and sideValue == session.myColor
+end
+ 
+moveBlockReason = function(session)
+    if not session then return true end
+    if session.over then return true end
+    if type(session.ucis) == "table"
+        and type(session.viewPly) == "number"
+        and session.viewPly < #session.ucis then
+        return true
+    end
+    if not isMyTurn(session) then return true end
+    return false
+end
+ 
+clearArrows = function(app)
+    app = app or state.controller
+    if not app or not app.board then return end
+    app.board:setTint("best_arrow", nil)
+    app.board:setArrow("best_arrow", nil)
+    app.board:setTint("second_best_arrow", nil)
+    app.board:setArrow("second_best_arrow", nil)
+end
+ 
+clearBestArrow = function(app)
+    app = app or state.controller
+    if not app or not app.board then return end
+    app.board:setTint("best_arrow", nil)
+    app.board:setArrow("best_arrow", nil)
+end
+ 
+clearSecondArrow = function(app)
+    app = app or state.controller
+    if not app or not app.board then return end
+    app.board:setTint("second_best_arrow", nil)
+    app.board:setArrow("second_best_arrow", nil)
+end
+ 
+isArrowIntact = function(app, name, fromIndex, toIndex, color)
+    local board = app and app.board
+    if not board then return false end
+    local arrows = board.arrows
+    if type(arrows) ~= "table" then return false end
+    local existing = arrows[name]
+    if type(existing) ~= "table" then return false end
+    if existing.from ~= fromIndex or existing.to ~= toIndex or existing.color ~= color then
+        return false
+    end
+    local parts = existing.parts
+    if type(parts) ~= "table" or #parts == 0 or parts[1] == nil then return false end
+    local p1 = parts[1]
+    if typeof(p1) == "Instance" and p1.Parent == nil then return false end
+    return true
+end
+ 
+drawArrow = function(app, name, uci, color)
+    if not app or not app.board then return false end
+    if type(uci) ~= "string" or #uci < 4 then return false end
+    local fromIndex = engine.algToIndex64(string.sub(uci, 1, 2))
+    local toIndex = engine.algToIndex64(string.sub(uci, 3, 4))
+    if type(fromIndex) ~= "number" or type(toIndex) ~= "number" then return false end
+ 
+    if isArrowIntact(app, name, fromIndex, toIndex, color) then
+        return true
+    end
+ 
+    app.board:setTint(name, fromIndex, color, 0.35)
+    app.board:setArrow(name, fromIndex, toIndex, color, 0.6)
+    return true
+end
+ 
+analyzeVortexBot = function(fen, depth, token)
+    if not (type(bot.buildEngine) == "function" and type(bot.Search) == "table"
+        and type(bot.Search.new) == "function") then
+        return nil
+    end
+ 
+    local okPos, position = pcall(function() return bot.buildEngine(fen, {}) end)
+    if not okPos or type(position) ~= "table"
+        or type(position.legalMoves) ~= "function"
+        or type(position.moveToUci) ~= "function" then
+        return nil
+    end
+ 
+    local okSearch, search = pcall(function() return bot.Search.new(position) end)
+    if not okSearch or type(search) ~= "table" or type(search.rootScores) ~= "function" then
+        return nil
+    end
+ 
+    local deadline = os.clock() + 0.5
+    search.deadline = deadline
+    search.soft = deadline
+    search.slice = 0.004
+    search.sliceStart = os.clock()
+    search.cancelled = function() return state.destroyed or token ~= state.analysisToken end
+    search.multiPV = 2
+ 
+    local scores
+    local multiScores
+    local completedDepth = 0
+    local multiDepth = 0
+    local maxDepth = math.clamp(math.floor(depth), 2, 40)
+    for d = 1, maxDepth do
+        if state.destroyed or token ~= state.analysisToken or os.clock() >= deadline then
+            break
         end
-    end)
-
-    -- สายที่ 2: Stockfish Online V2 (Depth 15 ตอบกลับไวมาก 0.4 วินาที)
-    task.spawn(function()
-        local url = string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=15", HttpService:UrlEncode(fen))
-        local body = FastHttpGet(url)
-        if body and not answered and myTicket == State.CalcTicket then
-            local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-            if ok and data and data.success then
-                local raw = data.bestmove or ""
-                local move = string.match(raw, "bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or string.match(raw, "^([a-h][1-8][a-h][1-8][qrbn]?)")
-                if move then
-                    answered = true
-                    local pv = {}
-                    if data.continuation then
-                        for m in string.gmatch(data.continuation, "[a-h][1-8][a-h][1-8][qrbn]?") do table.insert(pv, m) end
-                    end
-                    RenderResult(myTicket, {
-                        Engine = string.format("Stockfish D15 (%.2fs)", tick() - startTime),
-                        BestMove = move,
-                        ReplyMove = pv[2],
-                        AltMove = nil,
-                        Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.evaluation or "0.0")
-                    })
-                end
-            end
+        local okS, s = pcall(function() return search:rootScores(d) end)
+        if not okS or type(s) ~= "table" or #s == 0 then break end
+        scores = s
+        completedDepth = d
+        if #s >= 2 then
+            multiScores = s
+            multiDepth = d
         end
+        if search.stop then break end
+    end
+ 
+    if type(multiScores) == "table" and #multiScores >= 2 then
+        scores = multiScores
+        completedDepth = multiDepth
+    end
+ 
+    if type(scores) ~= "table" or #scores == 0 then
+        return nil
+    end
+ 
+    table.sort(scores, function(a, b)
+        local sa = tonumber(a and a.score) or 0
+        local sb = tonumber(b and b.score) or 0
+        if sa == sb then return (a and a.move or 0) < (b and b.move or 0) end
+        return sa > sb
     end)
-
-    -- สายที่ 3: Chess-API SF17 NNUE (Depth 16 แบบเร็ว)
-    task.spawn(function()
-        local reqFn = request or http_request or (syn and syn.request)
-        if not reqFn then return end
-        local ok, res = pcall(reqFn, {
+ 
+    local moves = {}
+    local seen = {}
+    for i = 1, #scores do
+        if #moves >= 2 then break end
+        local uci = position:moveToUci(scores[i].move)
+        if type(uci) == "string" and uci ~= "" and not seen[uci] then
+            seen[uci] = true
+            table.insert(moves, {
+                uci = uci,
+                score = tonumber(scores[i].score) or 0,
+                depth = completedDepth,
+                source = "vortex bot"
+            })
+        end
+    end
+ 
+    if #moves == 0 then
+        return moves
+    end
+    return moves
+end
+ 
+analyzeChessApi = function(fen, token)
+    local requestFn = request or http_request or (typeof(syn) == "table" and syn.request) or (typeof(http) == "table" and http.request)
+    if type(requestFn) ~= "function" then
+        return nil
+    end
+ 
+    local body = httpService:JSONEncode({
+        fen = fen,
+        depth = math.clamp(math.floor(state.depth), 1, 40),
+        maxThinkingTime = 100,
+        variants = 2
+    })
+ 
+    local response
+    for attempt = 1, 3 do
+        if state.destroyed or token ~= state.analysisToken then return nil end
+        local ok, resp = pcall(function() return requestFn({
             Url = "https://chess-api.com/v1",
             Method = "POST",
-            Headers = {["Content-Type"] = "application/json"},
-            Body = HttpService:JSONEncode({fen = fen, depth = 16})
-        })
-        if ok and res and res.Body and not answered and myTicket == State.CalcTicket then
-            local jOk, data = pcall(function() return HttpService:JSONDecode(res.Body) end)
-            if jOk and data and data.move then
-                answered = true
-                local cont = data.continuationArr or {}
-                RenderResult(myTicket, {
-                    Engine = string.format("SF17 NNUE D%s (%.2fs)", tostring(data.depth or 16), tick() - startTime),
-                    BestMove = data.move,
-                    ReplyMove = cont[2],
-                    AltMove = nil,
-                    Eval = data.mate and ("M" .. tostring(data.mate)) or tostring(data.eval or "0.0")
-                })
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = body,
+            Timeout = 5
+        }) end)
+        if ok and type(resp) == "table" and resp.StatusCode == 200 then
+            response = resp
+            break
+        end
+        if attempt < 3 then
+            task.wait(0.5)
+        end
+    end
+ 
+    if not response then return nil end
+ 
+    local okDec, data = pcall(function() return httpService:JSONDecode(response.Body) end)
+    if not okDec or type(data) ~= "table" then
+        return nil
+    end
+ 
+    if type(data.move) ~= "string"
+        or not string.match(data.move, "^[a-h][1-8][a-h][1-8][qrbn]?$") then
+        return nil
+    end
+ 
+    local moves = {
+        {
+            uci = data.move,
+            score = tonumber(data.score) or 0,
+            depth = tonumber(data.depth) or 0,
+            source = "chess api"
+        }
+    }
+ 
+    if type(data.moveAlternatives) == "string" then
+        for alt in string.gmatch(data.moveAlternatives, "[^,]+") do
+            alt = string.gsub(alt, "^%s+", "")
+            alt = string.gsub(alt, "%s+$", "")
+            if alt ~= data.move and string.match(alt, "^[a-h][1-8][a-h][1-8][qrbn]?$") then
+                table.insert(moves, { uci = alt, score = 0, depth = 0, source = "chess api" })
+                if #moves >= 2 then break end
             end
         end
+    end
+ 
+    return moves
+end
+ 
+analyzePosition = function(fen, token)
+    local useChessApiFirst = state.model == "chess api"
+    local first, firstErr = useChessApiFirst and analyzeChessApi(fen, token)
+        or analyzeVortexBot(fen, state.depth, token)
+    if first and #first >= 1 then return first end
+ 
+    local second, secondErr = useChessApiFirst
+        and analyzeVortexBot(fen, state.depth, token)
+        or analyzeChessApi(fen, token)
+    if second and #second >= 1 then return second end
+ 
+    return nil, secondErr or firstErr
+end
+ 
+sendUciMove = function(app, session, fen, uci)
+    if state.destroyed then return false end
+    if not app or app.session ~= session then return false end
+    if currentFen(session) ~= fen then return false end
+ 
+    if moveBlockReason(session) then return false end
+ 
+    if type(uci) ~= "string" or not string.match(uci, "^[a-h][1-8][a-h][1-8][qrbn]?$") then
+        return false
+    end
+ 
+    local fromIndex = engine.algToIndex64(string.sub(uci, 1, 2))
+    local toIndex = engine.algToIndex64(string.sub(uci, 3, 4))
+    local promoLetter = string.sub(uci, 5, 5)
+    local promoType = promotion_types[promoLetter]
+ 
+    if type(fromIndex) ~= "number" or type(toIndex) ~= "number" then
+        return false
+    end
+ 
+    local moveHandler = app.onBoardMove
+    if type(moveHandler) ~= "function" then
+        return false
+    end
+ 
+    local ok, response = pcall(function() return moveHandler(fromIndex, toIndex, promoType, false) end)
+    if not ok then
+        return false
+    end
+    if response == false then
+        return false
+    end
+    return true
+end
+ 
+runAnalysis = function(app, session, fen, isForAutoplay)
+    if state.destroyed then return false end
+    if state.analysisBusy then
+        return false
+    end
+ 
+    state.analysisBusy = true
+    state.analysisStartedAt = os.clock()
+    state.analysisToken += 1
+    local token = state.analysisToken
+ 
+    task.spawn(function()
+        local ok, moves = pcall(function() return analyzePosition(fen, token) end)
+ 
+        if token ~= state.analysisToken or state.destroyed then
+            state.analysisBusy = false
+            return
+        end
+ 
+        state.analysisBusy = false
+ 
+        if not ok then
+            state.lastFailFen = fen
+            state.lastAutoFen = fen
+            return
+        end
+ 
+        local drawOk, drawErr = pcall(function()
+            if not moves or #moves == 0 then
+                state.best = nil
+                state.secondBest = nil
+                state.lastFailFen = fen
+                state.lastAutoFen = fen
+                clearArrows(app)
+                return
+            end
+ 
+            if not app or app.session ~= session or currentFen(session) ~= fen then
+                return
+            end
+ 
+            state.lastFailFen = nil
+            state.best = { session = session, fen = fen, uci = moves[1].uci }
+            if moves[2] then
+                state.secondBest = { session = session, fen = fen, uci = moves[2].uci }
+            else
+                state.secondBest = nil
+                clearSecondArrow(app)
+            end
+ 
+            local myTurn = isMyTurn(session)
+ 
+            if isForAutoplay and state.autoPlay and myTurn then
+                if state.showBest then
+                    drawArrow(app, "best_arrow", state.best.uci, highlight_green)
+                end
+                if state.showSecond and state.secondBest then
+                    drawArrow(app, "second_best_arrow", state.secondBest.uci, highlight_blue)
+                end
+ 
+                task.wait(state.playDelay)
+                if state.destroyed or token ~= state.analysisToken then return end
+                if not state.autoPlay then return end
+                if not app or app.session ~= session or currentFen(session) ~= fen then return end
+ 
+                local chosen
+                if state.autoPlayChoice == "second best" and state.secondBest then
+                    chosen = state.secondBest.uci
+                else
+                    chosen = state.best.uci
+                end
+ 
+                sendUciMove(app, session, fen, chosen)
+                state.lastAutoFen = fen
+            elseif myTurn then
+                if state.showBest then
+                    drawArrow(app, "best_arrow", state.best.uci, highlight_green)
+                end
+                if state.showSecond and state.secondBest then
+                    drawArrow(app, "second_best_arrow", state.secondBest.uci, highlight_blue)
+                end
+                state.lastAutoFen = fen
+            end
+        end)
+ 
+        if not drawOk then
+        end
     end)
-
-    -- ตัวจับเวลาป้องกันค้าง (Timeout 4 วินาที)
-    task.delay(4.5, function()
-        if not answered and myTicket == State.CalcTicket then
-            InfoLabel.Text = "⚠️ เน็ตหรือ API ตอบช้ากว่าปกติ\nกดปุ่ม Turbo Race เพื่อยิงซ้ำ"
+ 
+    return true
+end
+ 
+startWorker = function()
+    if state.workerRunning or state.destroyed then return end
+    state.workerRunning = true
+ 
+    task.spawn(function()
+        while not state.destroyed and (state.autoPlay or state.showBest or state.showSecond) do
+            local ok, err = pcall(function()
+                if state.analysisBusy and os.clock() - state.analysisStartedAt > 20 then
+                    state.analysisBusy = false
+                    state.analysisToken += 1
+                end
+ 
+                local app = findController(false)
+                if app then
+                    local session, fen = getPosition(app)
+                    if session then
+                        if state.currentSession ~= session then
+                            state.currentSession = session
+                            state.lastAutoFen = nil
+                            state.lastFailFen = nil
+                            state.best = nil
+                            state.secondBest = nil
+                            clearArrows(app)
+                        end
+ 
+                        if state.showBest then
+                            if state.best and state.best.session == session and state.best.fen == fen then
+                                drawArrow(app, "best_arrow", state.best.uci, highlight_green)
+                            else
+                                clearBestArrow(app)
+                            end
+                        end
+ 
+                        if state.showSecond then
+                            if state.secondBest and state.secondBest.session == session and state.secondBest.fen == fen then
+                                drawArrow(app, "second_best_arrow", state.secondBest.uci, highlight_blue)
+                            else
+                                clearSecondArrow(app)
+                            end
+                        end
+ 
+                        if fen then
+                            local myTurn = isMyTurn(session)
+                            local hasCached = state.best
+                                and state.best.session == session
+                                and state.best.fen == fen
+ 
+                            local canPlay = state.autoPlay and myTurn
+                                and not moveBlockReason(session)
+                            local needsPlay = canPlay and state.lastAutoFen ~= fen
+                                and state.lastFailFen ~= fen
+                            local canShowArrow = (state.showBest or state.showSecond)
+                                and myTurn and not state.autoPlay
+                            local needsAnalyzeForArrow = canShowArrow and not hasCached
+                                and state.lastFailFen ~= fen
+ 
+                            if not state.analysisBusy and (needsPlay or needsAnalyzeForArrow) then
+                                if needsPlay then
+                                    state.lastAutoFen = fen
+                                    runAnalysis(app, session, fen, true)
+                                else
+                                    runAnalysis(app, session, fen, false)
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+ 
+            if not ok then
+            end
+            task.wait(0.05)
+        end
+ 
+        state.workerRunning = false
+        if not state.destroyed and (state.autoPlay or state.showBest or state.showSecond) then
+            startWorker()
         end
     end)
 end
-
-ForceBtn.MouseButton1Click:Connect(function()
-    State.BoardFrame = FindChessBoardUI()
-    local fen = GetInstantFEN()
-    State.LastSignature = fen
-    RunTurboRace(fen)
-end)
-
-task.spawn(function()
-    while ScreenGui.Parent do
-        if Config.Enabled then
-            local fen = GetInstantFEN()
-            if fen and fen ~= State.LastSignature then
-                State.LastSignature = fen
-                RunTurboRace(fen)
-            end
-        end
-        task.wait(0.6)
-    end
-end)
+ 
+if state.autoPlay or state.showBest or state.showSecond then
+    startWorker()
+end
+ 
+print("made by yua so SUBB (@youtuebyua)")
